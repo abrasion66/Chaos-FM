@@ -6,7 +6,10 @@ use ratatui::{
     widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use crate::app::{App, Entry, RightPane};
+use crate::{
+    app::{App, RightPane},
+    search::{Entry, SearchMode},
+};
 
 pub fn render(frame: &mut Frame, app: &App) {
     let layout = Layout::default()
@@ -14,7 +17,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         .constraints([
             Constraint::Length(3),
             Constraint::Min(5),
-            Constraint::Length(3),
+            Constraint::Length(4),
         ])
         .split(frame.area());
 
@@ -38,9 +41,12 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_right_column(frame, app, columns[2]);
 
     frame.render_widget(
-        Paragraph::new(app.message.as_str())
-            .block(Block::bordered().title(" État "))
-            .wrap(Wrap { trim: true }),
+        Paragraph::new(vec![
+            Line::from(app.message.as_str()),
+            Line::from("f/F : filtre texte/flou | s/S : récursif texte/flou"),
+        ])
+        .block(Block::bordered().title(" État "))
+        .wrap(Wrap { trim: true }),
         layout[2],
     );
 }
@@ -62,13 +68,27 @@ fn render_parent_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rec
 }
 
 fn render_current_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let items = app.entries.iter().map(entry_item);
+    let items = app.visible_entries.iter().map(entry_item);
+    let footer = app
+        .search_input
+        .as_ref()
+        .map(|search| {
+            let key = match search.mode {
+                SearchMode::Filter => "f",
+                SearchMode::FuzzyFilter => "F",
+                SearchMode::SearchRecursive => "s",
+                SearchMode::FuzzySearchRecursive => "S",
+            };
+            format!("{key}: {}_ | Entrée valider, Échap annuler", search.query)
+        })
+        .unwrap_or_else(|| {
+            "↑/↓ sélectionner | →/Entrée ouvrir | ←/Retour parent | q quitter".to_owned()
+        });
     let list = file_list(
         items,
-        Block::bordered().title(" Dossier courant ").title_bottom(
-            Line::from(" ↑/↓ sélectionner | →/Entrée ouvrir | ←/Retour parent | q quitter ")
-                .centered(),
-        ),
+        Block::bordered()
+            .title(" Dossier courant ")
+            .title_bottom(Line::from(footer).centered()),
         true,
     );
     let mut state = ListState::default().with_selected(Some(app.selected));
@@ -79,9 +99,9 @@ fn render_right_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect
     match &app.right_pane {
         RightPane::Directory(entries) => {
             let selected_name = app
-                .entries
+                .visible_entries
                 .get(app.selected)
-                .map(|entry| entry.name.as_str())
+                .map(|entry| entry.display_name.as_str())
                 .unwrap_or("Dossier");
             let items = entries.iter().map(entry_item);
             let list = file_list(
@@ -93,9 +113,9 @@ fn render_right_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect
         }
         RightPane::Preview(description) => {
             let selected_name = app
-                .entries
+                .visible_entries
                 .get(app.selected)
-                .map(|entry| entry.name.as_str())
+                .map(|entry| entry.display_name.as_str())
                 .unwrap_or("Aperçu");
             let preview = Paragraph::new(description.as_str())
                 .block(Block::bordered().title(format!(" Fichier: {selected_name} ")))
@@ -112,7 +132,7 @@ fn entry_item(entry: &Entry) -> ListItem<'static> {
     } else {
         Style::default()
     };
-    ListItem::new(format!("{marker}{}", entry.name)).style(style)
+    ListItem::new(format!("{marker}{}", entry.display_name)).style(style)
 }
 
 fn file_list<'a>(

@@ -3,10 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 
-use crate::{file_type, keyboard, ui};
+use crate::{
+    file_type,
+    keyboard::{self, Action},
+    search::{self, Entry, SearchMode},
+    ui,
+};
 
 pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut app = App::new()?;
@@ -16,12 +21,16 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 
         if let Event::Key(key) = event::read()? {
             if key.kind == KeyEventKind::Press {
-                let action = keyboard::action_for(key);
-                if action == keyboard::Action::Quit {
-                    app.save_current_dir()?;
-                    break;
+                if app.search_input.is_some() {
+                    app.handle_search_key(key);
+                } else {
+                    let action = keyboard::action_for(key);
+                    if action == Action::Quit {
+                        app.save_current_dir()?;
+                        break;
+                    }
+                    app.handle(action)?;
                 }
-                app.handle(action)?;
             }
         }
     }
@@ -33,15 +42,19 @@ pub struct App {
     pub current_dir: PathBuf,
     pub parent_entries: Vec<Entry>,
     pub entries: Vec<Entry>,
+    pub visible_entries: Vec<Entry>,
     pub selected: usize,
     pub right_pane: RightPane,
     pub message: String,
+    pub search_input: Option<SearchInput>,
 }
 
-pub struct Entry {
-    pub name: String,
-    pub path: PathBuf,
-    pub is_dir: bool,
+pub struct SearchInput {
+    pub mode: SearchMode,
+    pub query: String,
+    pub candidates: Vec<Entry>,
+    previous_visible: Vec<Entry>,
+    previous_selected: usize,
 }
 
 pub enum RightPane {
@@ -58,42 +71,50 @@ impl App {
             current_dir,
             parent_entries: Vec::new(),
             entries: Vec::new(),
+            visible_entries: Vec::new(),
             selected: 0,
             right_pane: RightPane::Preview(String::new()),
             message: restore_message,
+            search_input: None,
         };
         app.load_entries()?;
         app.refresh_right_pane();
         Ok(app)
     }
 
-    fn handle(&mut self, action: keyboard::Action) -> io::Result<()> {
+    fn handle(&mut self, action: Action) -> io::Result<()> {
         match action {
-            keyboard::Action::MoveUp => {
+            Action::MoveUp => {
                 self.selected = self.selected.saturating_sub(1);
                 self.refresh_right_pane();
             }
-            keyboard::Action::MoveDown => {
+            Action::MoveDown => {
                 self.selected = self
                     .selected
                     .saturating_add(1)
-                    .min(self.entries.len().saturating_sub(1));
+                    .min(self.visible_entries.len().saturating_sub(1));
                 self.refresh_right_pane();
             }
-            keyboard::Action::Open => self.open_selected()?,
-            keyboard::Action::MoveLeft | keyboard::Action::GoToParent => self.go_to_parent()?,
-            keyboard::Action::Quit | keyboard::Action::None => {}
+            Action::Open => self.open_selected()?,
+            Action::MoveLeft | Action::GoToParent => self.go_to_parent()?,
+            Action::Filter => self.begin_search(SearchMode::Filter)?,
+            Action::FuzzyFilter => self.begin_search(SearchMode::FuzzyFilter)?,
+            Action::SearchRecursive => self.begin_search(SearchMode::SearchRecursive)?,
+            Action::FuzzySearchRecursive => self.begin_search(SearchMode::FuzzySearchRecursive)?,
+            Action::Quit | Action::None => {}
         }
 
         Ok(())
     }
 
     fn load_entries(&mut self) -> io::Result<()> {
-        self.entries = read_directory(&self.current_dir)?;
+        self.entries = search::read_directory(&self.current_dir)?;
+        self.visible_entries.clone_from(&self.entries);
         self.parent_entries = match self.current_dir.parent() {
-            Some(parent) => read_directory(parent)?,
+            Some(parent) => search::read_directory(parent)?,
             None => Vec::new(),
         };
+        self.search_input = None;
         self.selected = 0;
         if self.message.is_empty() {
             self.message = format!("{} élément(s)", self.entries.len());
@@ -104,7 +125,7 @@ impl App {
     }
 
     fn open_selected(&mut self) -> io::Result<()> {
-        let Some(entry) = self.entries.get(self.selected) else {
+        let Some(entry) = self.visible_entries.get(self.selected) else {
             return Ok(());
         };
 
@@ -126,7 +147,7 @@ impl App {
             self.message.clear();
             self.load_entries()?;
             if let Some(index) = self
-                .entries
+                .visible_entries
                 .iter()
                 .position(|entry| entry.path == previous_dir)
             {
@@ -139,13 +160,13 @@ impl App {
     }
 
     fn refresh_right_pane(&mut self) {
-        let Some(entry) = self.entries.get(self.selected) else {
+        let Some(entry) = self.visible_entries.get(self.selected) else {
             self.right_pane = RightPane::Preview("Aucune sélection.".to_owned());
             return;
         };
 
         if entry.is_dir {
-            self.right_pane = match read_directory(&entry.path) {
+            self.right_pane = match search::read_directory(&entry.path) {
                 Ok(entries) => RightPane::Directory(entries),
                 Err(error) => {
                     RightPane::Preview(format!("Impossible de lire ce dossier : {error}"))
@@ -160,32 +181,86 @@ impl App {
         }
     }
 
+    fn begin_search(&mut self, mode: SearchMode) -> io::Result<()> {
+        let candidates = if mode.is_recursive() {
+            search::collect_recursive(&self.current_dir)?
+        } else {
+            self.entries.clone()
+        };
+        self.search_input = Some(SearchInput {
+            mode,
+            query: String::new(),
+            candidates,
+            previous_visible: self.visible_entries.clone(),
+            previous_selected: self.selected,
+        });
+        self.apply_search_input();
+        Ok(())
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                if let Some(search) = self.search_input.take() {
+                    self.visible_entries = search.previous_visible;
+                    self.selected = search
+                        .previous_selected
+                        .min(self.visible_entries.len().saturating_sub(1));
+                }
+                self.message = "Recherche annulée.".to_owned();
+                self.refresh_right_pane();
+            }
+            KeyCode::Enter => {
+                if let Some(search) = self.search_input.take() {
+                    self.message = format!(
+                        "{} «{}» — {} résultat(s)",
+                        search.mode.label(),
+                        search.query,
+                        self.visible_entries.len()
+                    );
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(search) = &mut self.search_input {
+                    search.query.pop();
+                }
+                self.apply_search_input();
+            }
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if let Some(search) = &mut self.search_input {
+                    search.query.push(character);
+                }
+                self.apply_search_input();
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_search_input(&mut self) {
+        let Some(search) = &self.search_input else {
+            return;
+        };
+        let mode = search.mode;
+        let query = search.query.clone();
+        let results = search::filter_entries(&search.candidates, mode, &query);
+        self.visible_entries = results;
+        self.selected = 0;
+        self.message = format!(
+            "{} «{}» — {} résultat(s)",
+            mode.label(),
+            query,
+            self.visible_entries.len()
+        );
+        self.refresh_right_pane();
+    }
+
     fn save_current_dir(&self) -> io::Result<()> {
         save_last_directory(&state_file_path()?, &self.current_dir)
     }
-}
-
-fn read_directory(path: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries = fs::read_dir(path)?
-        .map(|entry| {
-            let entry = entry?;
-            let metadata = entry.metadata()?;
-            Ok(Entry {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                path: entry.path(),
-                is_dir: metadata.is_dir(),
-            })
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-
-    entries.sort_by(|left, right| {
-        right
-            .is_dir
-            .cmp(&left.is_dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
-
-    Ok(entries)
 }
 
 fn state_file_path() -> io::Result<PathBuf> {
@@ -234,7 +309,10 @@ fn save_last_directory(state_path: &Path, directory: &Path) -> io::Result<()> {
 mod tests {
     use std::{fs, path::PathBuf, time::SystemTime};
 
-    use super::{load_last_directory, save_last_directory};
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+    use super::{App, RightPane, load_last_directory, save_last_directory};
+    use crate::search::{Entry, SearchMode};
 
     fn temporary_directory() -> PathBuf {
         let unique = SystemTime::now()
@@ -242,6 +320,24 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("chaos-fm-test-{}-{unique}", std::process::id()))
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        }
+    }
+
+    fn test_entry(name: &str) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            display_name: name.to_owned(),
+            path: PathBuf::from(name),
+            is_dir: false,
+        }
     }
 
     #[test]
@@ -273,5 +369,31 @@ mod tests {
         assert!(message.contains("n'est plus accessible"));
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn search_filters_live_and_escape_restores_the_previous_list() {
+        let entries = vec![test_entry("label.txt"), test_entry("notes.txt")];
+        let mut app = App {
+            current_dir: PathBuf::from("."),
+            parent_entries: Vec::new(),
+            visible_entries: entries.clone(),
+            entries,
+            selected: 1,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+        };
+
+        app.begin_search(SearchMode::Filter).unwrap();
+        for character in "lab".chars() {
+            app.handle_search_key(key(KeyCode::Char(character)));
+        }
+        assert_eq!(app.visible_entries.len(), 1);
+        assert_eq!(app.visible_entries[0].name, "label.txt");
+
+        app.handle_search_key(key(KeyCode::Esc));
+        assert_eq!(app.visible_entries.len(), 2);
+        assert_eq!(app.selected, 1);
     }
 }

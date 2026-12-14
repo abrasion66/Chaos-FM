@@ -6,6 +6,7 @@ use std::{
 mod app;
 mod file_type;
 mod keyboard;
+mod search;
 mod ui;
 
 fn main() -> io::Result<()> {

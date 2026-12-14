@@ -8,6 +8,10 @@ pub enum Action {
     MoveLeft,
     Open,
     GoToParent,
+    Filter,
+    FuzzyFilter,
+    SearchRecursive,
+    FuzzySearchRecursive,
     None,
 }
 
@@ -19,6 +23,10 @@ pub fn action_for(key: KeyEvent) -> Action {
         KeyCode::Left | KeyCode::Char('h') => Action::MoveLeft,
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => Action::Open,
         KeyCode::Backspace => Action::GoToParent,
+        KeyCode::Char('f') => Action::Filter,
+        KeyCode::Char('F') => Action::FuzzyFilter,
+        KeyCode::Char('s') => Action::SearchRecursive,
+        KeyCode::Char('S') => Action::FuzzySearchRecursive,
         _ => Action::None,
     }
 }
@@ -59,6 +67,22 @@ mod tests {
         assert_eq!(
             action_for(key(crossterm::event::KeyCode::Backspace)),
             Action::GoToParent
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Char('f'))),
+            Action::Filter
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Char('F'))),
+            Action::FuzzyFilter
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Char('s'))),
+            Action::SearchRecursive
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Char('S'))),
+            Action::FuzzySearchRecursive
         );
     }
 }
