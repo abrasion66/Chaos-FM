@@ -3,6 +3,11 @@ use std::{
     process::Command,
 };
 
+use crossterm::{
+    event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags},
+    execute,
+};
+
 mod app;
 mod file_type;
 mod keyboard;
@@ -16,9 +21,21 @@ fn main() -> io::Result<()> {
     }
 
     let mut terminal = ratatui::init();
+    if let Err(error) = execute!(
+        io::stdout(),
+        PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+        )
+    ) {
+        ratatui::restore();
+        return Err(error);
+    }
     let result = app::run(&mut terminal);
+    let keyboard_result = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     ratatui::restore();
-    result
+    result?;
+    keyboard_result
 }
 
 fn launch_in_terminal() -> io::Result<()> {

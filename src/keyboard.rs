@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, ModifierKeyCode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -11,6 +11,7 @@ pub enum Action {
     Last,
     MoveLeft,
     Open,
+    OpenCtrlMenu,
     GoToParent,
     Escape,
     Filter,
@@ -21,8 +22,28 @@ pub enum Action {
 }
 
 pub fn action_for(key: KeyEvent) -> Action {
+    if matches!(
+        key.code,
+        KeyCode::Modifier(ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl)
+    ) {
+        return Action::OpenCtrlMenu;
+    }
+    if matches!(key.code, KeyCode::Char('q' | 'Q'))
+        && key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+    {
+        return Action::Quit;
+    }
+    if key.code == KeyCode::Char(' ')
+        && key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+    {
+        return Action::OpenCtrlMenu;
+    }
+
     match key.code {
-        KeyCode::Char('q') => Action::Quit,
         KeyCode::Esc => Action::Escape,
         KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
         KeyCode::Down | KeyCode::Char('j') => Action::MoveDown,
@@ -60,7 +81,7 @@ mod tests {
     fn maps_navigation_and_quit_keys_to_actions() {
         assert_eq!(
             action_for(key(crossterm::event::KeyCode::Char('q'))),
-            Action::Quit
+            Action::None
         );
         assert_eq!(
             action_for(KeyEvent {
@@ -74,6 +95,18 @@ mod tests {
         assert_eq!(
             action_for(key(crossterm::event::KeyCode::Esc)),
             Action::Escape
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Modifier(
+                crossterm::event::ModifierKeyCode::LeftControl
+            ))),
+            Action::OpenCtrlMenu
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Modifier(
+                crossterm::event::ModifierKeyCode::RightControl
+            ))),
+            Action::OpenCtrlMenu
         );
         assert_eq!(
             action_for(key(crossterm::event::KeyCode::Up)),

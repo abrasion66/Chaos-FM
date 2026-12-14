@@ -2,12 +2,12 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::{
-    app::{App, RightPane},
+    app::{App, DeleteChoice, RightPane},
     search::{Entry, SearchMode},
 };
 
@@ -40,16 +40,101 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_current_column(frame, app, columns[1]);
     render_right_column(frame, app, columns[2]);
     render_search_dialog(frame, app);
+    render_ctrl_menu(frame, app);
 
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(app.message.as_str()),
-            Line::from("f/F filtre · s/S récursif · Échap retour · Ctrl+Q quitter"),
+            Line::from("Ctrl menu · Ctrl+Q quitter · f/F filtre · s/S récursif · Échap retour"),
         ])
         .block(Block::bordered().title(" État "))
         .wrap(Wrap { trim: true }),
         layout[2],
     );
+}
+
+fn render_ctrl_menu(frame: &mut Frame, app: &App) {
+    let Some(menu) = &app.ctrl_menu else {
+        return;
+    };
+
+    let area = centered_rect(48, 60, frame.area());
+    frame.render_widget(Clear, area);
+    if menu.delete_confirmation {
+        let choices = [
+            (DeleteChoice::Permanent, "Définitif"),
+            (DeleteChoice::No, "Non"),
+            (DeleteChoice::Trash, "Corbeille"),
+        ];
+        let spans = choices
+            .into_iter()
+            .flat_map(|(choice, label)| {
+                let selected = choice == menu.delete_choice;
+                let style = if selected {
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                [
+                    Span::raw("  "),
+                    Span::styled(format!(" {label} "), style),
+                    Span::raw("  "),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let dialog = Paragraph::new(vec![
+            Line::from("Confirmer l’effacement de l’élément sélectionné ?"),
+            Line::from(""),
+            Line::from(spans),
+            Line::from(""),
+            Line::from("← définitif · → corbeille · Entrée confirmer · Échap annuler"),
+        ])
+        .block(Block::bordered().title(" Effacer "))
+        .wrap(Wrap { trim: true });
+        frame.render_widget(dialog, area);
+        return;
+    }
+
+    let actions = [
+        "Copier (inactif)",
+        "Coller (inactif)",
+        "Déplacer (inactif)",
+        "Exécuter (inactif)",
+        "Effacer…",
+    ];
+    let lines = actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let style = if index == menu.selected {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else if index == 4 {
+                Style::default().fg(Color::Red)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            Line::from(Span::styled(
+                format!(
+                    " {} {action}",
+                    if index == menu.selected { ">" } else { " " }
+                ),
+                style,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let dialog = Paragraph::new(lines)
+        .block(
+            Block::bordered()
+                .title(" Ctrl menu ")
+                .title_bottom(Line::from("↑/↓ choisir · Entrée valider · Échap fermer").centered()),
+        )
+        .wrap(Wrap { trim: true });
+    frame.render_widget(dialog, area);
 }
 
 fn render_search_dialog(frame: &mut Frame, app: &App) {

@@ -26,21 +26,16 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
         if event::poll(Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
-                    if matches!(key.code, KeyCode::Char('q' | 'Q'))
-                        && key.modifiers.contains(KeyModifiers::CONTROL)
-                    {
+                    let action = keyboard::action_for(key);
+                    if action == Action::Quit {
                         app.cancel_recursive_search();
                         app.save_current_dir()?;
                         break;
+                    } else if app.ctrl_menu.is_some() {
+                        app.handle_ctrl_menu_key(key)?;
                     } else if app.search_input.is_some() {
                         app.handle_search_key(key)?;
                     } else {
-                        let action = keyboard::action_for(key);
-                        if action == Action::Quit {
-                            app.cancel_recursive_search();
-                            app.save_current_dir()?;
-                            break;
-                        }
                         let page_size = terminal.size()?.height.saturating_sub(9).max(1) as usize;
                         app.handle(action, page_size)?;
                     }
@@ -62,9 +57,41 @@ pub struct App {
     pub message: String,
     pub search_input: Option<SearchInput>,
     pub recursive_results: bool,
+    pub ctrl_menu: Option<CtrlMenu>,
     search_origin: Option<SearchOrigin>,
     recursive_search: Option<search::RecursiveSearch>,
     state_file: PathBuf,
+}
+
+pub struct CtrlMenu {
+    pub selected: usize,
+    pub delete_confirmation: bool,
+    pub delete_choice: DeleteChoice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteChoice {
+    Permanent,
+    No,
+    Trash,
+}
+
+impl DeleteChoice {
+    fn left(self) -> Self {
+        match self {
+            Self::Permanent => Self::Permanent,
+            Self::No => Self::Permanent,
+            Self::Trash => Self::No,
+        }
+    }
+
+    fn right(self) -> Self {
+        match self {
+            Self::Permanent => Self::No,
+            Self::No => Self::Trash,
+            Self::Trash => Self::Trash,
+        }
+    }
 }
 
 struct SearchOrigin {
@@ -107,6 +134,7 @@ impl App {
             message: restore_message,
             search_input: None,
             recursive_results: false,
+            ctrl_menu: None,
             search_origin: None,
             recursive_search: None,
             state_file: state_path,
@@ -149,6 +177,17 @@ impl App {
                 self.refresh_right_pane();
             }
             Action::Open => self.open_selected()?,
+            Action::OpenCtrlMenu => {
+                if self.visible_entries.get(self.selected).is_some() {
+                    self.ctrl_menu = Some(CtrlMenu {
+                        selected: 0,
+                        delete_confirmation: false,
+                        delete_choice: DeleteChoice::No,
+                    });
+                } else {
+                    self.message = "Aucun élément sélectionné.".to_owned();
+                }
+            }
             Action::MoveLeft | Action::GoToParent => self.go_to_parent()?,
             Action::Escape => self.restore_search_origin()?,
             Action::Filter => self.begin_search(SearchMode::Filter)?,
@@ -158,6 +197,122 @@ impl App {
             Action::Quit | Action::None => {}
         }
 
+        Ok(())
+    }
+
+    fn handle_ctrl_menu_key(&mut self, key: KeyEvent) -> io::Result<()> {
+        let Some(menu) = &self.ctrl_menu else {
+            return Ok(());
+        };
+        let delete_confirmation = menu.delete_confirmation;
+        let selected = menu.selected;
+        let delete_choice = menu.delete_choice;
+
+        if delete_confirmation {
+            match key.code {
+                KeyCode::Esc => self.ctrl_menu = None,
+                KeyCode::Left => {
+                    if let Some(menu) = &mut self.ctrl_menu {
+                        menu.delete_choice = menu.delete_choice.left();
+                    }
+                }
+                KeyCode::Right => {
+                    if let Some(menu) = &mut self.ctrl_menu {
+                        menu.delete_choice = menu.delete_choice.right();
+                    }
+                }
+                KeyCode::Enter => match delete_choice {
+                    DeleteChoice::No => {
+                        self.message = "Effacement annulé.".to_owned();
+                        self.ctrl_menu = None;
+                    }
+                    choice => self.delete_selected(choice)?,
+                },
+                KeyCode::Char('q' | 'Q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.ctrl_menu = None;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+
+        match key.code {
+            KeyCode::Esc => self.ctrl_menu = None,
+            KeyCode::Up => {
+                if let Some(menu) = &mut self.ctrl_menu {
+                    menu.selected = menu.selected.saturating_sub(1);
+                }
+            }
+            KeyCode::Down => {
+                if let Some(menu) = &mut self.ctrl_menu {
+                    menu.selected = (menu.selected + 1).min(4);
+                }
+            }
+            KeyCode::Enter => match selected {
+                0..=3 => self.message = "Cette action sera activée ultérieurement.".to_owned(),
+                4 => {
+                    if let Some(menu) = &mut self.ctrl_menu {
+                        menu.delete_confirmation = true;
+                        menu.delete_choice = DeleteChoice::No;
+                    }
+                }
+                _ => {}
+            },
+            KeyCode::Char('q' | 'Q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.ctrl_menu = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn delete_selected(&mut self, choice: DeleteChoice) -> io::Result<()> {
+        let Some(entry) = self.visible_entries.get(self.selected) else {
+            self.ctrl_menu = None;
+            self.message = "Aucun élément sélectionné.".to_owned();
+            return Ok(());
+        };
+        let path = entry.path.clone();
+        let display_name = entry.display_name.clone();
+        let previous_selected = self.selected;
+
+        let result = match choice {
+            DeleteChoice::Trash => trash::delete(&path).map_err(io::Error::other),
+            DeleteChoice::Permanent => remove_path_permanently(&path),
+            DeleteChoice::No => Ok(()),
+        };
+
+        self.ctrl_menu = None;
+        match result {
+            Ok(()) => {
+                if choice == DeleteChoice::No {
+                    self.message = "Effacement annulé.".to_owned();
+                } else if self.recursive_results {
+                    self.restore_search_origin()?;
+                    self.message = match choice {
+                        DeleteChoice::Trash => format!("{display_name} déplacé à la corbeille."),
+                        DeleteChoice::Permanent => {
+                            format!("{display_name} effacé définitivement.")
+                        }
+                        DeleteChoice::No => unreachable!(),
+                    };
+                } else {
+                    self.load_entries()?;
+                    self.selected = previous_selected.min(self.entries.len().saturating_sub(1));
+                    self.refresh_right_pane();
+                    self.message = match choice {
+                        DeleteChoice::Trash => format!("{display_name} déplacé à la corbeille."),
+                        DeleteChoice::Permanent => {
+                            format!("{display_name} effacé définitivement.")
+                        }
+                        DeleteChoice::No => unreachable!(),
+                    };
+                }
+            }
+            Err(error) => {
+                self.message = format!("Impossible d'effacer {display_name} : {error}");
+            }
+        }
         Ok(())
     }
 
@@ -486,6 +641,17 @@ fn state_file_path() -> io::Result<PathBuf> {
     Ok(config_dir.join("chaos-fm").join("last_directory"))
 }
 
+fn remove_path_permanently(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || metadata.is_file() {
+        fs::remove_file(path)
+    } else if metadata.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
 fn load_last_directory(state_path: &Path, fallback: &Path) -> io::Result<(PathBuf, String)> {
     let saved_path = match fs::read_to_string(state_path) {
         Ok(path) => path,
@@ -520,7 +686,10 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    use super::{App, RightPane, SearchOrigin, load_last_directory, save_last_directory};
+    use super::{
+        App, CtrlMenu, DeleteChoice, RightPane, SearchOrigin, load_last_directory,
+        save_last_directory,
+    };
     use crate::keyboard::Action;
     use crate::search::{self, Entry, SearchMode};
 
@@ -594,6 +763,7 @@ mod tests {
             message: String::new(),
             search_input: None,
             recursive_results: false,
+            ctrl_menu: None,
             search_origin: None,
             recursive_search: None,
             state_file: PathBuf::from("test-config/last-directory"),
@@ -628,6 +798,7 @@ mod tests {
             message: String::new(),
             search_input: None,
             recursive_results: false,
+            ctrl_menu: None,
             search_origin: None,
             recursive_search: None,
             state_file: root.join("config").join("last-directory"),
@@ -679,6 +850,7 @@ mod tests {
             message: String::new(),
             search_input: None,
             recursive_results: true,
+            ctrl_menu: None,
             search_origin: Some(SearchOrigin {
                 current_dir: root.clone(),
                 parent_entries: Vec::new(),
@@ -718,6 +890,7 @@ mod tests {
             message: String::new(),
             search_input: None,
             recursive_results: false,
+            ctrl_menu: None,
             search_origin: None,
             recursive_search: None,
             state_file: PathBuf::from("test-config/last-directory"),
@@ -731,5 +904,87 @@ mod tests {
         assert_eq!(app.selected, 19);
         app.handle(Action::First, 5).unwrap();
         assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn delete_confirmation_defaults_to_no() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("keep.txt");
+        fs::write(&file, "keep").unwrap();
+        let entry = Entry {
+            name: "keep.txt".to_owned(),
+            display_name: "keep.txt".to_owned(),
+            path: file.clone(),
+            is_dir: false,
+        };
+        let mut app = App {
+            current_dir: root.clone(),
+            parent_entries: Vec::new(),
+            entries: vec![entry.clone()],
+            visible_entries: vec![entry],
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            ctrl_menu: Some(CtrlMenu {
+                selected: 4,
+                delete_confirmation: true,
+                delete_choice: DeleteChoice::No,
+            }),
+            search_origin: None,
+            recursive_search: None,
+            state_file: root.join("config").join("last-directory"),
+        };
+
+        app.handle_ctrl_menu_key(key(KeyCode::Enter)).unwrap();
+        assert!(file.exists());
+        assert!(app.ctrl_menu.is_none());
+        assert_eq!(app.message, "Effacement annulé.");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn permanent_delete_removes_selected_file_only_after_confirmation() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("delete.txt");
+        fs::write(&file, "delete").unwrap();
+        let entry = Entry {
+            name: "delete.txt".to_owned(),
+            display_name: "delete.txt".to_owned(),
+            path: file.clone(),
+            is_dir: false,
+        };
+        let mut app = App {
+            current_dir: root.clone(),
+            parent_entries: Vec::new(),
+            entries: vec![entry.clone()],
+            visible_entries: vec![entry],
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            ctrl_menu: Some(CtrlMenu {
+                selected: 4,
+                delete_confirmation: true,
+                delete_choice: DeleteChoice::No,
+            }),
+            search_origin: None,
+            recursive_search: None,
+            state_file: root.join("config").join("last-directory"),
+        };
+
+        app.handle_ctrl_menu_key(key(KeyCode::Left)).unwrap();
+        assert_eq!(
+            app.ctrl_menu.as_ref().unwrap().delete_choice,
+            DeleteChoice::Permanent
+        );
+        app.handle_ctrl_menu_key(key(KeyCode::Enter)).unwrap();
+        assert!(!file.exists());
+        assert!(app.message.contains("effacé définitivement"));
+        fs::remove_dir_all(root).unwrap();
     }
 }
