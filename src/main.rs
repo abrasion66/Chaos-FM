@@ -22,8 +22,8 @@ fn main() -> io::Result<()> {
 
 fn launch_in_terminal() -> io::Result<()> {
     const TERMINALS: &[(&str, &[&str])] = &[
-        ("x-terminal-emulator", &["-e"]),
         ("xfce4-terminal", &["--disable-server", "--execute"]),
+        ("x-terminal-emulator", &["-e"]),
         ("gnome-terminal", &["--"]),
         ("konsole", &["-e"]),
         ("xterm", &["-e"]),
