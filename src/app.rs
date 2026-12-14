@@ -1,6 +1,8 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    sync::mpsc::TryRecvError,
+    time::Duration,
 };
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -19,17 +21,22 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     loop {
         terminal.draw(|frame| ui::render(frame, &app))?;
 
-        if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press {
-                if app.search_input.is_some() {
-                    app.handle_search_key(key);
-                } else {
-                    let action = keyboard::action_for(key);
-                    if action == Action::Quit {
-                        app.save_current_dir()?;
-                        break;
+        app.poll_recursive_search();
+
+        if event::poll(Duration::from_millis(50))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    if app.search_input.is_some() {
+                        app.handle_search_key(key);
+                    } else {
+                        let action = keyboard::action_for(key);
+                        if action == Action::Quit {
+                            app.cancel_recursive_search();
+                            app.save_current_dir()?;
+                            break;
+                        }
+                        app.handle(action)?;
                     }
-                    app.handle(action)?;
                 }
             }
         }
@@ -47,6 +54,7 @@ pub struct App {
     pub right_pane: RightPane,
     pub message: String,
     pub search_input: Option<SearchInput>,
+    recursive_search: Option<search::RecursiveSearch>,
 }
 
 pub struct SearchInput {
@@ -55,6 +63,7 @@ pub struct SearchInput {
     pub candidates: Vec<Entry>,
     previous_visible: Vec<Entry>,
     previous_selected: usize,
+    pub scanning: bool,
 }
 
 pub enum RightPane {
@@ -76,6 +85,7 @@ impl App {
             right_pane: RightPane::Preview(String::new()),
             message: restore_message,
             search_input: None,
+            recursive_search: None,
         };
         app.load_entries()?;
         app.refresh_right_pane();
@@ -182,8 +192,10 @@ impl App {
     }
 
     fn begin_search(&mut self, mode: SearchMode) -> io::Result<()> {
-        let candidates = if mode.is_recursive() {
-            search::collect_recursive(&self.current_dir)?
+        self.cancel_recursive_search();
+        let scanning = mode.is_recursive();
+        let candidates = if scanning {
+            Vec::new()
         } else {
             self.entries.clone()
         };
@@ -193,7 +205,12 @@ impl App {
             candidates,
             previous_visible: self.visible_entries.clone(),
             previous_selected: self.selected,
+            scanning,
         });
+        if scanning {
+            self.visible_entries.clear();
+            self.recursive_search = Some(search::RecursiveSearch::start(self.current_dir.clone()));
+        }
         self.apply_search_input();
         Ok(())
     }
@@ -201,6 +218,7 @@ impl App {
     fn handle_search_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc => {
+                self.cancel_recursive_search();
                 if let Some(search) = self.search_input.take() {
                     self.visible_entries = search.previous_visible;
                     self.selected = search
@@ -211,7 +229,13 @@ impl App {
                 self.refresh_right_pane();
             }
             KeyCode::Enter => {
-                if let Some(search) = self.search_input.take() {
+                if self
+                    .search_input
+                    .as_ref()
+                    .is_some_and(|search| search.scanning)
+                {
+                    self.message = "Recherche en cours; Échap pour annuler.".to_owned();
+                } else if let Some(search) = self.search_input.take() {
                     self.message = format!(
                         "{} «{}» — {} résultat(s)",
                         search.mode.label(),
@@ -246,16 +270,64 @@ impl App {
         };
         let mode = search.mode;
         let query = search.query.clone();
+        let scanning = search.scanning;
         let results = search::filter_entries(&search.candidates, mode, &query);
         self.visible_entries = results;
         self.selected = 0;
-        self.message = format!(
-            "{} «{}» — {} résultat(s)",
-            mode.label(),
-            query,
-            self.visible_entries.len()
-        );
-        self.refresh_right_pane();
+        if scanning {
+            self.message = format!("{} «{}» — indexation en cours…", mode.label(), query);
+            self.right_pane = RightPane::Preview("Recherche récursive en cours…".to_owned());
+        } else {
+            self.message = format!(
+                "{} «{}» — {} résultat(s)",
+                mode.label(),
+                query,
+                self.visible_entries.len()
+            );
+            self.refresh_right_pane();
+        }
+    }
+
+    fn poll_recursive_search(&mut self) {
+        let outcome = match self.recursive_search.as_ref() {
+            Some(search) => search.try_recv(),
+            None => return,
+        };
+
+        match outcome {
+            Ok(Ok(entries)) => {
+                self.recursive_search = None;
+                if let Some(search) = &mut self.search_input {
+                    search.candidates = entries;
+                    search.scanning = false;
+                }
+                self.apply_search_input();
+            }
+            Ok(Err(error)) => {
+                self.recursive_search = None;
+                if let Some(search) = &mut self.search_input {
+                    search.scanning = false;
+                }
+                self.visible_entries.clear();
+                self.message = format!("Échec de la recherche récursive : {error}");
+                self.right_pane = RightPane::Preview(self.message.clone());
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.recursive_search = None;
+                if let Some(search) = &mut self.search_input {
+                    search.scanning = false;
+                }
+                self.message = "La recherche récursive s'est interrompue.".to_owned();
+                self.right_pane = RightPane::Preview(self.message.clone());
+            }
+        }
+    }
+
+    fn cancel_recursive_search(&mut self) {
+        if let Some(search) = self.recursive_search.take() {
+            search.cancel();
+        }
     }
 
     fn save_current_dir(&self) -> io::Result<()> {
@@ -383,6 +455,7 @@ mod tests {
             right_pane: RightPane::Preview(String::new()),
             message: String::new(),
             search_input: None,
+            recursive_search: None,
         };
 
         app.begin_search(SearchMode::Filter).unwrap();

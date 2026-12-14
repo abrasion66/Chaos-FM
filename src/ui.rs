@@ -79,7 +79,12 @@ fn render_current_column(frame: &mut Frame, app: &App, area: ratatui::layout::Re
                 SearchMode::SearchRecursive => "s",
                 SearchMode::FuzzySearchRecursive => "S",
             };
-            format!("{key}: {}_ | Entrée valider, Échap annuler", search.query)
+            let action = if search.scanning {
+                "indexation… Échap annuler"
+            } else {
+                "Entrée valider, Échap annuler"
+            };
+            format!("{key}: {}_ | {action}", search.query)
         })
         .unwrap_or_else(|| {
             "↑/↓ sélectionner | →/Entrée ouvrir | ←/Retour parent | q quitter".to_owned()
