@@ -27,7 +27,7 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     if app.search_input.is_some() {
-                        app.handle_search_key(key);
+                        app.handle_search_key(key)?;
                     } else {
                         let action = keyboard::action_for(key);
                         if action == Action::Quit {
@@ -54,6 +54,7 @@ pub struct App {
     pub right_pane: RightPane,
     pub message: String,
     pub search_input: Option<SearchInput>,
+    pub recursive_results: bool,
     recursive_search: Option<search::RecursiveSearch>,
 }
 
@@ -63,6 +64,8 @@ pub struct SearchInput {
     pub candidates: Vec<Entry>,
     previous_visible: Vec<Entry>,
     previous_selected: usize,
+    previous_recursive_results: bool,
+    pub started: bool,
     pub scanning: bool,
 }
 
@@ -85,6 +88,7 @@ impl App {
             right_pane: RightPane::Preview(String::new()),
             message: restore_message,
             search_input: None,
+            recursive_results: false,
             recursive_search: None,
         };
         app.load_entries()?;
@@ -125,6 +129,7 @@ impl App {
             None => Vec::new(),
         };
         self.search_input = None;
+        self.recursive_results = false;
         self.selected = 0;
         if self.message.is_empty() {
             self.message = format!("{} élément(s)", self.entries.len());
@@ -135,6 +140,10 @@ impl App {
     }
 
     fn open_selected(&mut self) -> io::Result<()> {
+        if self.recursive_results {
+            return self.teleport_to_selected();
+        }
+
         let Some(entry) = self.visible_entries.get(self.selected) else {
             return Ok(());
         };
@@ -193,8 +202,8 @@ impl App {
 
     fn begin_search(&mut self, mode: SearchMode) -> io::Result<()> {
         self.cancel_recursive_search();
-        let scanning = mode.is_recursive();
-        let candidates = if scanning {
+        let recursive = mode.is_recursive();
+        let candidates = if recursive {
             Vec::new()
         } else {
             self.entries.clone()
@@ -205,17 +214,19 @@ impl App {
             candidates,
             previous_visible: self.visible_entries.clone(),
             previous_selected: self.selected,
-            scanning,
+            previous_recursive_results: self.recursive_results,
+            started: !recursive,
+            scanning: false,
         });
-        if scanning {
-            self.visible_entries.clear();
-            self.recursive_search = Some(search::RecursiveSearch::start(self.current_dir.clone()));
+        if recursive {
+            self.message = format!("Saisissez une recherche {}.", mode.label());
+        } else {
+            self.apply_search_input();
         }
-        self.apply_search_input();
         Ok(())
     }
 
-    fn handle_search_key(&mut self, key: KeyEvent) {
+    fn handle_search_key(&mut self, key: KeyEvent) -> io::Result<()> {
         match key.code {
             KeyCode::Esc => {
                 self.cancel_recursive_search();
@@ -224,18 +235,21 @@ impl App {
                     self.selected = search
                         .previous_selected
                         .min(self.visible_entries.len().saturating_sub(1));
+                    self.recursive_results = search.previous_recursive_results;
                 }
                 self.message = "Recherche annulée.".to_owned();
                 self.refresh_right_pane();
             }
             KeyCode::Enter => {
-                if self
-                    .search_input
-                    .as_ref()
-                    .is_some_and(|search| search.scanning)
-                {
+                let Some(search) = self.search_input.as_ref() else {
+                    return Ok(());
+                };
+                if search.mode.is_recursive() && !search.started {
+                    self.start_recursive_search();
+                } else if search.scanning {
                     self.message = "Recherche en cours; Échap pour annuler.".to_owned();
                 } else if let Some(search) = self.search_input.take() {
+                    self.recursive_results = false;
                     self.message = format!(
                         "{} «{}» — {} résultat(s)",
                         search.mode.label(),
@@ -262,6 +276,7 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn apply_search_input(&mut self) {
@@ -270,7 +285,11 @@ impl App {
         };
         let mode = search.mode;
         let query = search.query.clone();
+        let started = search.started;
         let scanning = search.scanning;
+        if mode.is_recursive() && !started {
+            return;
+        }
         let results = search::filter_entries(&search.candidates, mode, &query);
         self.visible_entries = results;
         self.selected = 0;
@@ -288,6 +307,18 @@ impl App {
         }
     }
 
+    fn start_recursive_search(&mut self) {
+        if let Some(search) = &mut self.search_input {
+            search.started = true;
+            search.scanning = true;
+        }
+        self.recursive_results = false;
+        self.visible_entries.clear();
+        self.selected = 0;
+        self.recursive_search = Some(search::RecursiveSearch::start(self.current_dir.clone()));
+        self.apply_search_input();
+    }
+
     fn poll_recursive_search(&mut self) {
         let outcome = match self.recursive_search.as_ref() {
             Some(search) => search.try_recv(),
@@ -302,6 +333,15 @@ impl App {
                     search.scanning = false;
                 }
                 self.apply_search_input();
+                if let Some(search) = self.search_input.take() {
+                    self.message = format!(
+                        "{} «{}» — {} résultat(s)",
+                        search.mode.label(),
+                        search.query,
+                        self.visible_entries.len()
+                    );
+                    self.recursive_results = true;
+                }
             }
             Ok(Err(error)) => {
                 self.recursive_search = None;
@@ -328,6 +368,29 @@ impl App {
         if let Some(search) = self.recursive_search.take() {
             search.cancel();
         }
+    }
+
+    fn teleport_to_selected(&mut self) -> io::Result<()> {
+        let Some(entry) = self.visible_entries.get(self.selected) else {
+            return Ok(());
+        };
+        let target_path = entry.path.clone();
+        let Some(parent) = target_path.parent() else {
+            return Ok(());
+        };
+
+        self.current_dir = parent.to_path_buf();
+        self.message.clear();
+        self.load_entries()?;
+        if let Some(index) = self
+            .visible_entries
+            .iter()
+            .position(|entry| entry.path == target_path)
+        {
+            self.selected = index;
+        }
+        self.refresh_right_pane();
+        self.save_current_dir()
     }
 
     fn save_current_dir(&self) -> io::Result<()> {
@@ -455,18 +518,91 @@ mod tests {
             right_pane: RightPane::Preview(String::new()),
             message: String::new(),
             search_input: None,
+            recursive_results: false,
             recursive_search: None,
         };
 
         app.begin_search(SearchMode::Filter).unwrap();
         for character in "lab".chars() {
-            app.handle_search_key(key(KeyCode::Char(character)));
+            app.handle_search_key(key(KeyCode::Char(character)))
+                .unwrap();
         }
         assert_eq!(app.visible_entries.len(), 1);
         assert_eq!(app.visible_entries[0].name, "label.txt");
 
-        app.handle_search_key(key(KeyCode::Esc));
+        app.handle_search_key(key(KeyCode::Esc)).unwrap();
         assert_eq!(app.visible_entries.len(), 2);
         assert_eq!(app.selected, 1);
+    }
+
+    #[test]
+    fn recursive_search_waits_for_enter_before_starting() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("label.txt"), "test").unwrap();
+        let entries = vec![test_entry("label.txt")];
+        let mut app = App {
+            current_dir: root.clone(),
+            parent_entries: Vec::new(),
+            visible_entries: entries.clone(),
+            entries,
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            recursive_search: None,
+        };
+
+        app.begin_search(SearchMode::SearchRecursive).unwrap();
+        assert!(!app.search_input.as_ref().unwrap().started);
+        assert!(app.recursive_search.is_none());
+
+        app.handle_search_key(key(KeyCode::Enter)).unwrap();
+        assert!(app.search_input.as_ref().unwrap().started);
+        assert!(app.search_input.as_ref().unwrap().scanning);
+        assert!(app.recursive_search.is_some());
+
+        app.handle_search_key(key(KeyCode::Esc)).unwrap();
+        assert!(app.search_input.is_none());
+        assert!(app.recursive_search.is_none());
+        assert_eq!(app.visible_entries.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selecting_a_recursive_file_teleports_to_its_parent_and_selects_it() {
+        let root = temporary_directory();
+        let directory = root.join("nested");
+        fs::create_dir_all(&directory).unwrap();
+        let file_path = directory.join("target.txt");
+        fs::write(&file_path, "test").unwrap();
+
+        let result = Entry {
+            name: "target.txt".to_owned(),
+            display_name: "nested/target.txt".to_owned(),
+            path: file_path.clone(),
+            is_dir: false,
+        };
+        let mut app = App {
+            current_dir: root.clone(),
+            parent_entries: Vec::new(),
+            entries: Vec::new(),
+            visible_entries: vec![result],
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: true,
+            recursive_search: None,
+        };
+
+        app.teleport_to_selected().unwrap();
+
+        assert_eq!(app.current_dir, directory);
+        assert_eq!(app.visible_entries[app.selected].path, file_path);
+        assert!(!app.recursive_results);
+        fs::remove_dir_all(root).unwrap();
     }
 }

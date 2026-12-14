@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::{
@@ -39,6 +39,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_parent_column(frame, app, columns[0]);
     render_current_column(frame, app, columns[1]);
     render_right_column(frame, app, columns[2]);
+    render_search_dialog(frame, app);
 
     frame.render_widget(
         Paragraph::new(vec![
@@ -49,6 +50,51 @@ pub fn render(frame: &mut Frame, app: &App) {
         .wrap(Wrap { trim: true }),
         layout[2],
     );
+}
+
+fn render_search_dialog(frame: &mut Frame, app: &App) {
+    let Some(search) = app
+        .search_input
+        .as_ref()
+        .filter(|search| search.mode.is_recursive() && !search.started)
+    else {
+        return;
+    };
+
+    let area = centered_rect(60, 30, frame.area());
+    let dialog = Paragraph::new(vec![
+        Line::from("Rechercher dans le dossier courant et ses sous-dossiers."),
+        Line::from(""),
+        Line::from(format!("> {}_", search.query)),
+        Line::from("Entrée : lancer | Échap : annuler"),
+    ])
+    .block(Block::bordered().title(format!(" {} ", search.mode.label())))
+    .wrap(Wrap { trim: true });
+    frame.render_widget(Clear, area);
+    frame.render_widget(dialog, area);
+}
+
+fn centered_rect(
+    percent_x: u16,
+    percent_y: u16,
+    area: ratatui::layout::Rect,
+) -> ratatui::layout::Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(area);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1])[1]
 }
 
 fn render_parent_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
