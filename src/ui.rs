@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, DeleteChoice, RightPane},
+    app::{App, CTRL_MENU_ITEMS, DeleteChoice, RightPane},
     search::{Entry, SearchMode},
 };
 
@@ -98,17 +98,10 @@ fn render_ctrl_menu(frame: &mut Frame, app: &App) {
         return;
     }
 
-    let actions = [
-        "Copier (inactif)",
-        "Coller (inactif)",
-        "Déplacer (inactif)",
-        "Exécuter (inactif)",
-        "Effacer…",
-    ];
-    let lines = actions
+    let lines = CTRL_MENU_ITEMS
         .iter()
         .enumerate()
-        .map(|(index, action)| {
+        .map(|(index, (action, shortcut))| {
             let style = if index == menu.selected {
                 Style::default()
                     .fg(Color::Yellow)
@@ -118,20 +111,27 @@ fn render_ctrl_menu(frame: &mut Frame, app: &App) {
             } else {
                 Style::default().fg(Color::DarkGray)
             };
-            Line::from(Span::styled(
-                format!(
-                    " {} {action}",
-                    if index == menu.selected { ">" } else { " " }
+            Line::from(vec![
+                Span::styled(
+                    format!(" {} ", if index == menu.selected { ">" } else { " " }),
+                    style,
                 ),
-                style,
-            ))
+                Span::styled(
+                    format!("[{shortcut}]"),
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" {action}"), style),
+            ])
         })
         .collect::<Vec<_>>();
     let dialog = Paragraph::new(lines)
         .block(
-            Block::bordered()
-                .title(" Ctrl menu ")
-                .title_bottom(Line::from("↑/↓ choisir · Entrée valider · Échap fermer").centered()),
+            Block::bordered().title(" Ctrl menu ").title_bottom(
+                Line::from("C/L/D/E/F raccourci · ↑/↓ choisir · Entrée valider · Échap fermer")
+                    .centered(),
+            ),
         )
         .wrap(Wrap { trim: true });
     frame.render_widget(dialog, area);

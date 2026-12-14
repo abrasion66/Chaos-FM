@@ -19,6 +19,14 @@ use crate::{
     ui,
 };
 
+pub const CTRL_MENU_ITEMS: [(&str, char); 5] = [
+    ("Copier (inactif)", 'C'),
+    ("Coller (inactif)", 'L'),
+    ("Déplacer (inactif)", 'D'),
+    ("Exécuter (inactif)", 'E'),
+    ("Effacer…", 'F'),
+];
+
 pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut app = App::new()?;
     #[cfg(unix)]
@@ -412,6 +420,12 @@ impl App {
             return Ok(());
         }
 
+        if let KeyCode::Char(character) = key.code
+            && let Some(index) = ctrl_menu_item_for_shortcut(character)
+        {
+            return self.activate_ctrl_menu_item(index);
+        }
+
         match key.code {
             KeyCode::Esc => self.ctrl_menu = None,
             KeyCode::Up => {
@@ -424,18 +438,23 @@ impl App {
                     menu.selected = (menu.selected + 1).min(4);
                 }
             }
-            KeyCode::Enter => match selected {
-                0..=3 => self.message = "Cette action sera activée ultérieurement.".to_owned(),
-                4 => {
-                    if let Some(menu) = &mut self.ctrl_menu {
-                        menu.delete_confirmation = true;
-                        menu.delete_choice = DeleteChoice::No;
-                    }
-                }
-                _ => {}
-            },
+            KeyCode::Enter => self.activate_ctrl_menu_item(selected)?,
             KeyCode::Char('q' | 'Q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.ctrl_menu = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn activate_ctrl_menu_item(&mut self, selected: usize) -> io::Result<()> {
+        match selected {
+            0..=3 => self.message = "Cette action sera activée ultérieurement.".to_owned(),
+            4 => {
+                if let Some(menu) = &mut self.ctrl_menu {
+                    menu.delete_confirmation = true;
+                    menu.delete_choice = DeleteChoice::No;
+                }
             }
             _ => {}
         }
@@ -495,10 +514,7 @@ impl App {
     fn load_entries(&mut self) -> io::Result<()> {
         self.entries = search::read_directory(&self.current_dir)?;
         self.visible_entries.clone_from(&self.entries);
-        self.parent_entries = match self.current_dir.parent() {
-            Some(parent) => search::read_directory(parent)?,
-            None => Vec::new(),
-        };
+        self.parent_entries = parent_directory_entries(&self.current_dir)?;
         self.search_input = None;
         self.recursive_results = false;
         self.selected = 0;
@@ -803,6 +819,22 @@ impl App {
     }
 }
 
+fn parent_directory_entries(current_dir: &Path) -> io::Result<Vec<Entry>> {
+    let Some(parent) = current_dir.parent() else {
+        return Ok(Vec::new());
+    };
+    Ok(search::read_directory(parent)?
+        .into_iter()
+        .filter(|entry| entry.is_dir)
+        .collect())
+}
+
+fn ctrl_menu_item_for_shortcut(character: char) -> Option<usize> {
+    CTRL_MENU_ITEMS
+        .iter()
+        .position(|(_, shortcut)| shortcut.eq_ignore_ascii_case(&character))
+}
+
 fn state_file_path() -> io::Result<PathBuf> {
     let config_dir = match env::var_os("XDG_CONFIG_HOME") {
         Some(path) => PathBuf::from(path),
@@ -863,8 +895,8 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
     use super::{
-        App, CtrlMenu, DeleteChoice, RightPane, SearchOrigin, load_last_directory,
-        save_last_directory,
+        App, CtrlMenu, DeleteChoice, RightPane, SearchOrigin, ctrl_menu_item_for_shortcut,
+        load_last_directory, parent_directory_entries, save_last_directory,
     };
     use crate::keyboard::Action;
     use crate::search::{self, Entry, SearchMode};
@@ -924,6 +956,57 @@ mod tests {
         assert!(message.contains("n'est plus accessible"));
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parent_column_lists_only_directories() {
+        let root = temporary_directory();
+        let child = root.join("child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(root.join("note.txt"), "file").unwrap();
+
+        let entries = parent_directory_entries(&child).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, child);
+        assert!(entries[0].is_dir);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ctrl_menu_shortcuts_are_unique_and_effacer_opens_confirmation() {
+        assert_eq!(ctrl_menu_item_for_shortcut('c'), Some(0));
+        assert_eq!(ctrl_menu_item_for_shortcut('L'), Some(1));
+        assert_eq!(ctrl_menu_item_for_shortcut('d'), Some(2));
+        assert_eq!(ctrl_menu_item_for_shortcut('e'), Some(3));
+        assert_eq!(ctrl_menu_item_for_shortcut('f'), Some(4));
+
+        let entries = vec![test_entry("selected.txt")];
+        let mut app = App {
+            current_dir: PathBuf::from("."),
+            parent_entries: Vec::new(),
+            visible_entries: entries.clone(),
+            entries,
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            ctrl_menu: Some(CtrlMenu {
+                selected: 0,
+                delete_confirmation: false,
+                delete_choice: DeleteChoice::No,
+            }),
+            search_origin: None,
+            recursive_search: None,
+            state_file: PathBuf::from("test-config/last-directory"),
+        };
+        app.handle_ctrl_menu_key(key(KeyCode::Char('F'))).unwrap();
+        assert!(app.ctrl_menu.as_ref().unwrap().delete_confirmation);
+        assert_eq!(
+            app.ctrl_menu.as_ref().unwrap().delete_choice,
+            DeleteChoice::No
+        );
     }
 
     #[test]
