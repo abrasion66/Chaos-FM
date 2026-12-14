@@ -175,7 +175,7 @@ fn render_right_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect
 }
 
 fn entry_item(entry: &Entry) -> ListItem<'static> {
-    let marker = if entry.is_dir { "[D] " } else { "[F] " };
+    let marker = if entry.is_dir { "[D] " } else { "" };
     let style = if entry.is_dir {
         Style::default().fg(Color::Cyan)
     } else {
