@@ -25,7 +25,14 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 
         if event::poll(Duration::from_millis(50))? {
             if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
+                let control_key = matches!(
+                    key.code,
+                    KeyCode::Modifier(
+                        crossterm::event::ModifierKeyCode::LeftControl
+                            | crossterm::event::ModifierKeyCode::RightControl
+                    )
+                );
+                if key.kind == KeyEventKind::Press || control_key {
                     let action = keyboard::action_for(key);
                     if action == Action::Quit {
                         app.cancel_recursive_search();

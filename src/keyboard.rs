@@ -109,6 +109,15 @@ mod tests {
             Action::OpenCtrlMenu
         );
         assert_eq!(
+            action_for(KeyEvent {
+                code: crossterm::event::KeyCode::Char(' '),
+                modifiers: KeyModifiers::CONTROL,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }),
+            Action::OpenCtrlMenu
+        );
+        assert_eq!(
             action_for(key(crossterm::event::KeyCode::Up)),
             Action::MoveUp
         );

@@ -45,7 +45,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(app.message.as_str()),
-            Line::from("Ctrl menu · Ctrl+Q quitter · f/F filtre · s/S récursif · Échap retour"),
+            Line::from("Ctrl menu (Ctrl+Espace secours) · Ctrl+Q quitter · f/F · s/S"),
         ])
         .block(Block::bordered().title(" État "))
         .wrap(Wrap { trim: true }),

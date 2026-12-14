@@ -21,18 +21,33 @@ fn main() -> io::Result<()> {
     }
 
     let mut terminal = ratatui::init();
-    if let Err(error) = execute!(
-        io::stdout(),
-        PushKeyboardEnhancementFlags(
-            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+    let keyboard_enhancement_supported = match crossterm::terminal::supports_keyboard_enhancement()
+    {
+        Ok(supported) => supported,
+        Err(error) => {
+            ratatui::restore();
+            return Err(error);
+        }
+    };
+    if keyboard_enhancement_supported
+        && let Err(error) = execute!(
+            io::stdout(),
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            )
         )
-    ) {
+    {
         ratatui::restore();
         return Err(error);
     }
     let result = app::run(&mut terminal);
-    let keyboard_result = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    let keyboard_result = if keyboard_enhancement_supported {
+        execute!(io::stdout(), PopKeyboardEnhancementFlags)
+    } else {
+        Ok(())
+    };
     ratatui::restore();
     result?;
     keyboard_result
