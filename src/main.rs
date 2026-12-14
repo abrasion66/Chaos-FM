@@ -1,6 +1,8 @@
 use std::io;
 
 mod app;
+mod file_type;
+mod keyboard;
 mod ui;
 
 fn main() -> io::Result<()> {
