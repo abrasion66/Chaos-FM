@@ -2,11 +2,11 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    text::Line,
+    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use crate::app::App;
+use crate::app::{App, Entry, RightPane};
 
 pub fn render(frame: &mut Frame, app: &App) {
     let layout = Layout::default()
@@ -18,47 +18,117 @@ pub fn render(frame: &mut Frame, app: &App) {
         ])
         .split(frame.area());
 
-    let title = Line::from(vec![Span::styled(
-        format!(" {} ", app.current_dir.display()),
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )]);
-
-    let header = Block::bordered().title(title);
+    let header = Block::bordered().title(Line::from(format!(
+        " Chaos-FM — {} ",
+        app.current_dir.display()
+    )));
     frame.render_widget(header, layout[0]);
 
-    let items = app.entries.iter().map(|entry| {
-        let marker = if entry.is_dir { "[DIR]  " } else { "[FILE] " };
-        let style = if entry.is_dir {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default()
-        };
-        ListItem::new(format!("{marker}{}", entry.name)).style(style)
-    });
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(25),
+            Constraint::Percentage(40),
+            Constraint::Percentage(35),
+        ])
+        .split(layout[1]);
 
-    let list = List::new(items)
-        .block(
-            Block::bordered().title(" Contenu ").title_bottom(
-                Line::from(
-                    " ↑/k ↓/j : parcourir | Entrée/l : ouvrir | ←/h/Retour : parent | q : quitter ",
-                )
-                .centered(),
-            ),
-        )
-        .highlight_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("> ");
-    let mut state = ListState::default().with_selected(Some(app.selected));
-    frame.render_stateful_widget(list, layout[1], &mut state);
+    render_parent_column(frame, app, columns[0]);
+    render_current_column(frame, app, columns[1]);
+    render_right_column(frame, app, columns[2]);
 
     frame.render_widget(
-        Paragraph::new(app.message.clone()).block(Block::bordered().title(" Information ")),
+        Paragraph::new(app.message.as_str())
+            .block(Block::bordered().title(" État "))
+            .wrap(Wrap { trim: true }),
         layout[2],
     );
+}
+
+fn render_parent_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    let title = app
+        .current_dir
+        .parent()
+        .map(|path| format!(" Parent: {} ", path.display()))
+        .unwrap_or_else(|| " Parent ".to_owned());
+    let items = app.parent_entries.iter().map(|entry| entry_item(entry));
+    let selected = app
+        .parent_entries
+        .iter()
+        .position(|entry| entry.path == app.current_dir);
+    let list = file_list(items, Block::bordered().title(title), false);
+    let mut state = ListState::default().with_selected(selected);
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_current_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    let items = app.entries.iter().map(entry_item);
+    let list = file_list(
+        items,
+        Block::bordered().title(" Dossier courant ").title_bottom(
+            Line::from(" ↑/↓ sélectionner | →/Entrée ouvrir | ←/Retour parent | q quitter ")
+                .centered(),
+        ),
+        true,
+    );
+    let mut state = ListState::default().with_selected(Some(app.selected));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_right_column(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    match &app.right_pane {
+        RightPane::Directory(entries) => {
+            let selected_name = app
+                .entries
+                .get(app.selected)
+                .map(|entry| entry.name.as_str())
+                .unwrap_or("Dossier");
+            let items = entries.iter().map(entry_item);
+            let list = file_list(
+                items,
+                Block::bordered().title(format!(" Contenu: {selected_name} ")),
+                false,
+            );
+            frame.render_widget(list, area);
+        }
+        RightPane::Preview(description) => {
+            let selected_name = app
+                .entries
+                .get(app.selected)
+                .map(|entry| entry.name.as_str())
+                .unwrap_or("Aperçu");
+            let preview = Paragraph::new(description.as_str())
+                .block(Block::bordered().title(format!(" Fichier: {selected_name} ")))
+                .wrap(Wrap { trim: true });
+            frame.render_widget(preview, area);
+        }
+    }
+}
+
+fn entry_item(entry: &Entry) -> ListItem<'static> {
+    let marker = if entry.is_dir { "[D] " } else { "[F] " };
+    let style = if entry.is_dir {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default()
+    };
+    ListItem::new(format!("{marker}{}", entry.name)).style(style)
+}
+
+fn file_list<'a>(
+    items: impl Iterator<Item = ListItem<'a>>,
+    block: Block<'a>,
+    highlight: bool,
+) -> List<'a> {
+    let mut list = List::new(items).block(block);
+    if highlight {
+        list = list
+            .highlight_style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("> ");
+    }
+    list
 }
