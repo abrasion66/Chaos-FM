@@ -22,12 +22,13 @@ fn main() -> io::Result<()> {
 
 fn launch_in_terminal() -> io::Result<()> {
     const TERMINALS: &[(&str, &[&str])] = &[
-        ("xfce4-terminal", &["--disable-server", "--execute"]),
+        ("kitty", &[]),
         ("x-terminal-emulator", &["-e"]),
         ("gnome-terminal", &["--"]),
         ("konsole", &["-e"]),
         ("xterm", &["-e"]),
         ("alacritty", &["-e"]),
+        ("xfce4-terminal", &["--disable-server", "--execute"]),
     ];
 
     let executable = std::env::current_exe()?;
