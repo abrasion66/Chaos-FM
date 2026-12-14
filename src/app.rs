@@ -8,6 +8,8 @@ use std::{
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 
+#[cfg(unix)]
+use crate::kitty::{self, DndEvent, InputEvent};
 use crate::{
     file_type,
     keyboard::{self, Action},
@@ -17,41 +19,131 @@ use crate::{
 
 pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     let mut app = App::new()?;
-
-    loop {
-        terminal.draw(|frame| ui::render(frame, &app))?;
-
-        app.poll_recursive_search();
-
-        if event::poll(Duration::from_millis(50))? {
-            if let Event::Key(key) = event::read()? {
-                let control_key = matches!(
-                    key.code,
-                    KeyCode::Modifier(
-                        crossterm::event::ModifierKeyCode::LeftControl
-                            | crossterm::event::ModifierKeyCode::RightControl
-                    )
-                );
-                if key.kind == KeyEventKind::Press || control_key {
-                    let action = keyboard::action_for(key);
-                    if action == Action::Quit {
-                        app.cancel_recursive_search();
-                        app.save_current_dir()?;
-                        break;
-                    } else if app.ctrl_menu.is_some() {
-                        app.handle_ctrl_menu_key(key)?;
-                    } else if app.search_input.is_some() {
-                        app.handle_search_key(key)?;
-                    } else {
-                        let page_size = terminal.size()?.height.saturating_sub(9).max(1) as usize;
-                        app.handle(action, page_size)?;
-                    }
-                }
-            }
-        }
+    #[cfg(unix)]
+    let mut kitty_input = if env::var_os("KITTY_WINDOW_ID").is_some() {
+        Some(kitty::Input::new()?)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let mut kitty_dnd_id = None;
+    #[cfg(unix)]
+    let mut kitty_dnd_enabled = false;
+    #[cfg(unix)]
+    if kitty_input.is_some() {
+        kitty::query_support()?;
     }
 
+    let result = (|| -> io::Result<()> {
+        loop {
+            terminal.draw(|frame| ui::render(frame, &app))?;
+
+            app.poll_recursive_search();
+
+            #[cfg(unix)]
+            if let Some(input) = &mut kitty_input {
+                for input_event in input.read_events(Duration::from_millis(50))? {
+                    match input_event {
+                        InputEvent::Key(key) => {
+                            if let Some(key) = kitty::crossterm_key(key)
+                                && process_key(&mut app, terminal, key)?
+                            {
+                                app.cancel_recursive_search();
+                                app.save_current_dir()?;
+                                return Ok(());
+                            }
+                        }
+                        InputEvent::Dnd(DndEvent::Supported(id)) if !kitty_dnd_enabled => {
+                            kitty_dnd_id = id;
+                            kitty::enable_drag(kitty_dnd_id.as_deref())?;
+                            kitty_dnd_enabled = true;
+                        }
+                        InputEvent::Dnd(DndEvent::Offer { x, y, id }) => {
+                            if app.ctrl_menu.is_some()
+                                || app.search_input.is_some()
+                                || app.recursive_results
+                            {
+                                continue;
+                            }
+                            let size = terminal.size()?;
+                            let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                            let Some(entry) = app.visible_entries.get(app.selected) else {
+                                continue;
+                            };
+                            let at_selected_row = ui::selected_entry_at(area, app.selected, x, y)
+                                || x.checked_sub(1).zip(y.checked_sub(1)).is_some_and(
+                                    |(column, row)| {
+                                        ui::selected_entry_at(area, app.selected, column, row)
+                                    },
+                                );
+                            if !at_selected_row {
+                                continue;
+                            }
+                            let id = id.as_deref().or(kitty_dnd_id.as_deref());
+                            match kitty::start_drag(&entry.path, id) {
+                                Ok(()) => app.message = format!("Glisser : {}", entry.display_name),
+                                Err(error) => {
+                                    app.message = format!(
+                                        "Impossible de glisser {} : {error}",
+                                        entry.display_name
+                                    )
+                                }
+                            }
+                        }
+                        InputEvent::Dnd(DndEvent::Supported(_)) => {}
+                    }
+                }
+                continue;
+            }
+
+            if event::poll(Duration::from_millis(50))?
+                && let Event::Key(key) = event::read()?
+                && process_key(&mut app, terminal, key)?
+            {
+                app.cancel_recursive_search();
+                app.save_current_dir()?;
+                break;
+            }
+        }
+        Ok(())
+    })();
+
+    #[cfg(unix)]
+    let dnd_cleanup = if kitty_dnd_enabled {
+        kitty::disable_drag(kitty_dnd_id.as_deref())
+    } else {
+        Ok(())
+    };
+    result?;
+    #[cfg(unix)]
+    dnd_cleanup?;
     Ok(())
+}
+
+fn process_key(app: &mut App, terminal: &mut DefaultTerminal, key: KeyEvent) -> io::Result<bool> {
+    let control_key = matches!(
+        key.code,
+        KeyCode::Modifier(
+            crossterm::event::ModifierKeyCode::LeftControl
+                | crossterm::event::ModifierKeyCode::RightControl
+        )
+    );
+    if key.kind != KeyEventKind::Press && !control_key {
+        return Ok(false);
+    }
+    let action = keyboard::action_for(key);
+    if action == Action::Quit {
+        return Ok(true);
+    }
+    if app.ctrl_menu.is_some() {
+        app.handle_ctrl_menu_key(key)?;
+    } else if app.search_input.is_some() {
+        app.handle_search_key(key)?;
+    } else {
+        let page_size = terminal.size()?.height.saturating_sub(9).max(1) as usize;
+        app.handle(action, page_size)?;
+    }
+    Ok(false)
 }
 
 pub struct App {

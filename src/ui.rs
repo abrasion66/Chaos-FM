@@ -159,6 +159,40 @@ fn render_search_dialog(frame: &mut Frame, app: &App) {
     frame.render_widget(dialog, area);
 }
 
+pub fn selected_entry_at(
+    area: ratatui::layout::Rect,
+    selected: usize,
+    column: u16,
+    row: u16,
+) -> bool {
+    let layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(4),
+        ])
+        .split(area);
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(25),
+            Constraint::Percentage(40),
+            Constraint::Percentage(35),
+        ])
+        .split(layout[1]);
+    let current = columns[1];
+    let inner_height = current.height.saturating_sub(2);
+    if inner_height == 0
+        || column <= current.x
+        || column >= current.x + current.width.saturating_sub(1)
+    {
+        return false;
+    }
+    let visible_row = selected.min(inner_height as usize - 1) as u16;
+    row == current.y + 1 + visible_row
+}
+
 fn centered_rect(
     percent_x: u16,
     percent_y: u16,
@@ -217,7 +251,10 @@ fn render_current_column(frame: &mut Frame, app: &App, area: ratatui::layout::Re
             };
             format!("{key}: {}_ | {action}", search.query)
         })
-        .unwrap_or_else(|| "↑↓ déplacer | PgUp/Dn page | Home/End | Entrée choisir".to_owned());
+        .unwrap_or_else(|| {
+            "↑↓ déplacer | PgUp/Dn page | Home/End | Entrée choisir | Kitty ≥0.47 : glisser"
+                .to_owned()
+        });
     let list = file_list(
         items,
         Block::bordered()
@@ -285,4 +322,20 @@ fn file_list<'a>(
             .highlight_symbol("> ");
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
+
+    use super::selected_entry_at;
+
+    #[test]
+    fn hit_tests_the_selected_item_in_the_current_column() {
+        let area = Rect::new(0, 0, 100, 30);
+        assert!(selected_entry_at(area, 0, 26, 4));
+        assert!(!selected_entry_at(area, 0, 26, 5));
+        assert!(!selected_entry_at(area, 0, 4, 4));
+        assert!(selected_entry_at(area, 30, 26, 24));
+    }
 }
