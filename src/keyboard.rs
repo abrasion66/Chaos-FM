@@ -5,9 +5,14 @@ pub enum Action {
     Quit,
     MoveUp,
     MoveDown,
+    PageUp,
+    PageDown,
+    First,
+    Last,
     MoveLeft,
     Open,
     GoToParent,
+    Escape,
     Filter,
     FuzzyFilter,
     SearchRecursive,
@@ -17,9 +22,14 @@ pub enum Action {
 
 pub fn action_for(key: KeyEvent) -> Action {
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => Action::Quit,
+        KeyCode::Char('q') => Action::Quit,
+        KeyCode::Esc => Action::Escape,
         KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
         KeyCode::Down | KeyCode::Char('j') => Action::MoveDown,
+        KeyCode::PageUp => Action::PageUp,
+        KeyCode::PageDown => Action::PageDown,
+        KeyCode::Home => Action::First,
+        KeyCode::End => Action::Last,
         KeyCode::Left | KeyCode::Char('h') => Action::MoveLeft,
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => Action::Open,
         KeyCode::Backspace => Action::GoToParent,
@@ -53,6 +63,19 @@ mod tests {
             Action::Quit
         );
         assert_eq!(
+            action_for(KeyEvent {
+                code: crossterm::event::KeyCode::Char('q'),
+                modifiers: KeyModifiers::CONTROL,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            }),
+            Action::Quit
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Esc)),
+            Action::Escape
+        );
+        assert_eq!(
             action_for(key(crossterm::event::KeyCode::Up)),
             Action::MoveUp
         );
@@ -83,6 +106,22 @@ mod tests {
         assert_eq!(
             action_for(key(crossterm::event::KeyCode::Char('S'))),
             Action::FuzzySearchRecursive
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::PageUp)),
+            Action::PageUp
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::PageDown)),
+            Action::PageDown
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::Home)),
+            Action::First
+        );
+        assert_eq!(
+            action_for(key(crossterm::event::KeyCode::End)),
+            Action::Last
         );
     }
 }

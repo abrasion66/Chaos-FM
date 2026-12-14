@@ -44,7 +44,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(app.message.as_str()),
-            Line::from("f/F : filtre texte/flou | s/S : récursif texte/flou"),
+            Line::from("f/F filtre · s/S récursif · Échap retour · Ctrl+Q quitter"),
         ])
         .block(Block::bordered().title(" État "))
         .wrap(Wrap { trim: true }),
@@ -132,9 +132,7 @@ fn render_current_column(frame: &mut Frame, app: &App, area: ratatui::layout::Re
             };
             format!("{key}: {}_ | {action}", search.query)
         })
-        .unwrap_or_else(|| {
-            "↑/↓ sélectionner | →/Entrée ouvrir | ←/Retour parent | q quitter".to_owned()
-        });
+        .unwrap_or_else(|| "↑↓ déplacer | PgUp/Dn page | Home/End | Entrée choisir".to_owned());
     let list = file_list(
         items,
         Block::bordered()
