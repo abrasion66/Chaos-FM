@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::time::Instant;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -30,11 +32,18 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     #[cfg(unix)]
     let mut kitty_dnd_enabled = false;
     #[cfg(unix)]
-    if kitty_input.is_some() {
-        kitty::query_support()?;
-    }
+    let mut kitty_mouse_enabled = false;
+    #[cfg(unix)]
+    let mut last_mouse_click = None;
 
     let result = (|| -> io::Result<()> {
+        #[cfg(unix)]
+        if kitty_input.is_some() {
+            kitty::enable_mouse_capture()?;
+            kitty_mouse_enabled = true;
+            kitty::query_support()?;
+        }
+
         loop {
             terminal.draw(|frame| ui::render(frame, &app))?;
 
@@ -53,6 +62,9 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                                 return Ok(());
                             }
                         }
+                        InputEvent::Mouse(mouse) => {
+                            process_mouse(&mut app, terminal, mouse, &mut last_mouse_click)?;
+                        }
                         InputEvent::Dnd(DndEvent::Supported(id)) if !kitty_dnd_enabled => {
                             kitty_dnd_id = id;
                             kitty::enable_drag(kitty_dnd_id.as_deref())?;
@@ -70,13 +82,13 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                             let Some(entry) = app.visible_entries.get(app.selected) else {
                                 continue;
                             };
-                            let at_selected_row = ui::selected_entry_at(area, app.selected, x, y)
-                                || x.checked_sub(1).zip(y.checked_sub(1)).is_some_and(
-                                    |(column, row)| {
-                                        ui::selected_entry_at(area, app.selected, column, row)
-                                    },
-                                );
-                            if !at_selected_row {
+                            if !ui::is_selected_entry_at(
+                                area,
+                                app.visible_entries.len(),
+                                app.selected,
+                                x,
+                                y,
+                            ) {
                                 continue;
                             }
                             let id = id.as_deref().or(kitty_dnd_id.as_deref());
@@ -114,9 +126,17 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
     } else {
         Ok(())
     };
+    #[cfg(unix)]
+    let mouse_cleanup = if kitty_mouse_enabled {
+        kitty::disable_mouse_capture()
+    } else {
+        Ok(())
+    };
     result?;
     #[cfg(unix)]
     dnd_cleanup?;
+    #[cfg(unix)]
+    mouse_cleanup?;
     Ok(())
 }
 
@@ -144,6 +164,63 @@ fn process_key(app: &mut App, terminal: &mut DefaultTerminal, key: KeyEvent) -> 
         app.handle(action, page_size)?;
     }
     Ok(false)
+}
+
+#[cfg(unix)]
+fn process_mouse(
+    app: &mut App,
+    terminal: &mut DefaultTerminal,
+    mouse: termina::event::MouseEvent,
+    last_click: &mut Option<(usize, Instant)>,
+) -> io::Result<()> {
+    use termina::event::{MouseButton, MouseEventKind};
+
+    if app.ctrl_menu.is_some() || app.search_input.is_some() {
+        *last_click = None;
+        return Ok(());
+    }
+
+    let size = terminal.size()?;
+    let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+    let page_size = size.height.saturating_sub(9).max(1) as usize;
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            let Some(index) = ui::entry_index_at(
+                area,
+                app.visible_entries.len(),
+                app.selected,
+                mouse.column,
+                mouse.row,
+            ) else {
+                *last_click = None;
+                return Ok(());
+            };
+            let is_double_click = last_click.is_some_and(|(previous, time)| {
+                previous == index && time.elapsed() < Duration::from_millis(400)
+            });
+            app.selected = index;
+            app.refresh_right_pane();
+            if is_double_click && app.visible_entries[index].is_dir {
+                app.handle(Action::Open, page_size)?;
+                *last_click = None;
+            } else {
+                *last_click = Some((index, Instant::now()));
+            }
+        }
+        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            if ui::current_column_contains(area, mouse.column, mouse.row) =>
+        {
+            let action = if mouse.kind == MouseEventKind::ScrollDown {
+                Action::MoveDown
+            } else {
+                Action::MoveUp
+            };
+            app.handle(action, page_size)?;
+            *last_click = None;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub struct App {

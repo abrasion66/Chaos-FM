@@ -159,12 +159,55 @@ fn render_search_dialog(frame: &mut Frame, app: &App) {
     frame.render_widget(dialog, area);
 }
 
-pub fn selected_entry_at(
+pub fn entry_index_at(
     area: ratatui::layout::Rect,
+    entries_len: usize,
+    selected: usize,
+    column: u16,
+    row: u16,
+) -> Option<usize> {
+    let current = current_column(area);
+    let inner_width = current.width.saturating_sub(2);
+    let inner_height = current.height.saturating_sub(2);
+    if inner_width == 0
+        || inner_height == 0
+        || column <= current.x
+        || column >= current.x + current.width.saturating_sub(1)
+        || row <= current.y
+        || row >= current.y + current.height.saturating_sub(1)
+    {
+        return None;
+    }
+    let offset = selected.saturating_sub(inner_height as usize - 1);
+    let index = offset + usize::from(row - current.y - 1);
+    (index < entries_len).then_some(index)
+}
+
+pub fn is_selected_entry_at(
+    area: ratatui::layout::Rect,
+    entries_len: usize,
     selected: usize,
     column: u16,
     row: u16,
 ) -> bool {
+    let matches_selected =
+        |column, row| entry_index_at(area, entries_len, selected, column, row) == Some(selected);
+    matches_selected(column, row)
+        || column
+            .checked_sub(1)
+            .zip(row.checked_sub(1))
+            .is_some_and(|(column, row)| matches_selected(column, row))
+}
+
+pub fn current_column_contains(area: ratatui::layout::Rect, column: u16, row: u16) -> bool {
+    let current = current_column(area);
+    column > current.x
+        && column < current.x + current.width.saturating_sub(1)
+        && row > current.y
+        && row < current.y + current.height.saturating_sub(1)
+}
+
+fn current_column(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
     let layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -173,24 +216,14 @@ pub fn selected_entry_at(
             Constraint::Length(4),
         ])
         .split(area);
-    let columns = Layout::default()
+    Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage(25),
             Constraint::Percentage(40),
             Constraint::Percentage(35),
         ])
-        .split(layout[1]);
-    let current = columns[1];
-    let inner_height = current.height.saturating_sub(2);
-    if inner_height == 0
-        || column <= current.x
-        || column >= current.x + current.width.saturating_sub(1)
-    {
-        return false;
-    }
-    let visible_row = selected.min(inner_height as usize - 1) as u16;
-    row == current.y + 1 + visible_row
+        .split(layout[1])[1]
 }
 
 fn centered_rect(
@@ -252,7 +285,7 @@ fn render_current_column(frame: &mut Frame, app: &App, area: ratatui::layout::Re
             format!("{key}: {}_ | {action}", search.query)
         })
         .unwrap_or_else(|| {
-            "↑↓ déplacer | PgUp/Dn page | Home/End | Entrée choisir | Kitty ≥0.47 : glisser"
+            "Clic choisir | double-clic dossier | molette déplacer | Kitty ≥0.47 : glisser"
                 .to_owned()
         });
     let list = file_list(
@@ -328,14 +361,19 @@ fn file_list<'a>(
 mod tests {
     use ratatui::layout::Rect;
 
-    use super::selected_entry_at;
+    use super::{entry_index_at, is_selected_entry_at};
 
     #[test]
     fn hit_tests_the_selected_item_in_the_current_column() {
         let area = Rect::new(0, 0, 100, 30);
-        assert!(selected_entry_at(area, 0, 26, 4));
-        assert!(!selected_entry_at(area, 0, 26, 5));
-        assert!(!selected_entry_at(area, 0, 4, 4));
-        assert!(selected_entry_at(area, 30, 26, 24));
+        assert_eq!(entry_index_at(area, 40, 0, 26, 4), Some(0));
+        assert_eq!(entry_index_at(area, 40, 0, 26, 5), Some(1));
+        assert_eq!(entry_index_at(area, 40, 0, 4, 4), None);
+        assert_eq!(entry_index_at(area, 40, 30, 26, 24), Some(30));
+        assert_eq!(entry_index_at(area, 100, 0, 26, 5), Some(1));
+        assert_eq!(entry_index_at(area, 10, 0, 26, 24), None);
+        assert!(is_selected_entry_at(area, 40, 0, 26, 4));
+        assert!(is_selected_entry_at(area, 40, 0, 27, 5));
+        assert!(!is_selected_entry_at(area, 40, 0, 26, 5));
     }
 }

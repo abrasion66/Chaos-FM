@@ -9,7 +9,9 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use termina::{
     Event, Parser,
-    event::{KeyCode as TerminalKeyCode, KeyEvent as TerminalKeyEvent},
+    event::{
+        KeyCode as TerminalKeyCode, KeyEvent as TerminalKeyEvent, MouseEvent as TerminalMouseEvent,
+    },
 };
 
 const OSC_PREFIX: &[u8] = b"\x1b]72;";
@@ -26,6 +28,7 @@ pub struct Input {
 
 pub enum InputEvent {
     Key(TerminalKeyEvent),
+    Mouse(TerminalMouseEvent),
     Dnd(DndEvent),
 }
 
@@ -75,13 +78,16 @@ impl Input {
         let mut events = Vec::new();
         match self.receiver.recv_timeout(timeout) {
             Ok(Ok(bytes)) => {
-                self.parser.parse(&bytes, true);
-                events.extend(
-                    self.dnd_scanner
-                        .push(&bytes)
-                        .into_iter()
-                        .map(InputEvent::Dnd),
-                );
+                for byte in &bytes {
+                    self.parser.parse(std::slice::from_ref(byte), true);
+                    events.extend(
+                        self.dnd_scanner
+                            .push(std::slice::from_ref(byte))
+                            .into_iter()
+                            .map(InputEvent::Dnd),
+                    );
+                    self.append_terminal_events(&mut events);
+                }
             }
             Ok(Err(error)) => return Err(error),
             Err(RecvTimeoutError::Timeout) => self.parser.parse(&[], false),
@@ -92,13 +98,18 @@ impl Input {
                 ));
             }
         }
+        self.append_terminal_events(&mut events);
+        Ok(events)
+    }
 
+    fn append_terminal_events(&mut self, events: &mut Vec<InputEvent>) {
         while let Some(event) = self.parser.pop() {
-            if let Event::Key(key) = event {
-                events.push(InputEvent::Key(key));
+            match event {
+                Event::Key(key) => events.push(InputEvent::Key(key)),
+                Event::Mouse(mouse) => events.push(InputEvent::Mouse(mouse)),
+                _ => {}
             }
         }
-        Ok(events)
     }
 }
 
@@ -184,6 +195,14 @@ pub fn enable_drag(id: Option<&str>) -> io::Result<()> {
 
 pub fn disable_drag(id: Option<&str>) -> io::Result<()> {
     write_sequence(&format!("\x1b]72;t=o:x=2{}\x1b\\", id_field(id)))
+}
+
+pub fn enable_mouse_capture() -> io::Result<()> {
+    crossterm::execute!(io::stdout(), crossterm::event::EnableMouseCapture)
+}
+
+pub fn disable_mouse_capture() -> io::Result<()> {
+    crossterm::execute!(io::stdout(), crossterm::event::DisableMouseCapture)
 }
 
 pub fn start_drag(path: &Path, id: Option<&str>) -> io::Result<()> {
@@ -413,6 +432,21 @@ mod tests {
         assert_eq!(
             crate::keyboard::action_for(key),
             crate::keyboard::Action::Quit
+        );
+    }
+
+    #[test]
+    fn parses_sgr_mouse_events_with_zero_based_coordinates() {
+        let mut parser = termina::Parser::default();
+        parser.parse(b"\x1b[<0;27;5M", false);
+        let Some(termina::Event::Mouse(mouse)) = parser.pop() else {
+            panic!("expected an SGR mouse event");
+        };
+        assert_eq!(mouse.column, 26);
+        assert_eq!(mouse.row, 4);
+        assert_eq!(
+            mouse.kind,
+            termina::event::MouseEventKind::Down(termina::event::MouseButton::Left)
         );
     }
 }

@@ -11,6 +11,7 @@ use crossterm::{
 mod app;
 mod file_type;
 mod keyboard;
+#[cfg(unix)]
 mod kitty;
 mod search;
 mod ui;
