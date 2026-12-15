@@ -2,7 +2,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
+    text::Line,
     widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
@@ -58,83 +58,154 @@ fn render_ctrl_menu(frame: &mut Frame, app: &App) {
         return;
     };
 
-    let area = centered_rect(48, 60, frame.area());
+    let area = radial_menu_area(frame.area());
     frame.render_widget(Clear, area);
     if menu.delete_confirmation {
-        let choices = [
-            (DeleteChoice::Permanent, "Définitif"),
-            (DeleteChoice::No, "Non"),
-            (DeleteChoice::Trash, "Corbeille"),
-        ];
-        let spans = choices
-            .into_iter()
-            .flat_map(|(choice, label)| {
-                let selected = choice == menu.delete_choice;
-                let style = if selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                };
-                [
-                    Span::raw("  "),
-                    Span::styled(format!(" {label} "), style),
-                    Span::raw("  "),
-                ]
-            })
-            .collect::<Vec<_>>();
-        let dialog = Paragraph::new(vec![
-            Line::from("Confirmer l’effacement de l’élément sélectionné ?"),
-            Line::from(""),
-            Line::from(spans),
-            Line::from(""),
-            Line::from("← définitif · → corbeille · Entrée confirmer · Échap annuler"),
-        ])
-        .block(Block::bordered().title(" Effacer "))
-        .wrap(Wrap { trim: true });
-        frame.render_widget(dialog, area);
+        render_radial_items(
+            frame,
+            area,
+            &["Corbeille [T/←]", "Définitif [P/→]"],
+            &[
+                menu.delete_choice == DeleteChoice::Trash,
+                menu.delete_choice == DeleteChoice::Permanent,
+            ],
+        );
+        render_radial_center(frame, area, "Effacer · relâcher");
         return;
     }
 
-    let lines = CTRL_MENU_ITEMS
+    let labels = CTRL_MENU_ITEMS.map(|(label, shortcut)| format!("{label} [{shortcut}]"));
+    let selected = (0..labels.len())
+        .map(|index| menu.selected == Some(index))
+        .collect::<Vec<_>>();
+    render_radial_items(frame, area, &labels, &selected);
+    render_radial_center(frame, area, "Relâcher Ctrl");
+}
+
+fn radial_menu_area(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    centered_rect(85, 75, area)
+}
+
+fn render_radial_items(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    labels: &[impl AsRef<str>],
+    selected: &[bool],
+) {
+    let centers = radial_item_centers(area, labels.len());
+    for (index, ((center_x, center_y), label)) in centers.iter().zip(labels).enumerate() {
+        let label = label.as_ref();
+        let width = (label.chars().count() as u16 + 4).min(area.width);
+        let x = center_x.saturating_sub(width / 2).max(area.x);
+        let y = center_y.saturating_sub(1).max(area.y);
+        let item_area = ratatui::layout::Rect::new(
+            x,
+            y,
+            width.min(area.x + area.width - x),
+            3.min(area.y + area.height - y),
+        );
+        let style = if selected.get(index).copied().unwrap_or(false) {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else if label.contains("Effacer") || label.contains("Définitif") {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default().fg(Color::White)
+        };
+        frame.render_widget(
+            Paragraph::new(label)
+                .alignment(ratatui::layout::Alignment::Center)
+                .style(style)
+                .block(Block::bordered().style(style)),
+            item_area,
+        );
+    }
+}
+
+fn render_radial_center(frame: &mut Frame, area: ratatui::layout::Rect, title: &str) {
+    let center = rect_center(area);
+    let label = title.to_owned();
+    let width = (label.chars().count() as u16 + 2).min(area.width);
+    let x = center.x.saturating_sub(width / 2).max(area.x);
+    let y = center.y;
+    frame.render_widget(
+        Paragraph::new(label)
+            .alignment(ratatui::layout::Alignment::Center)
+            .block(Block::bordered().title(" CTRL ")),
+        ratatui::layout::Rect::new(
+            x,
+            y,
+            width.min(area.x + area.width - x),
+            3.min(area.y + area.height - y),
+        ),
+    );
+}
+
+fn radial_item_centers(area: ratatui::layout::Rect, item_count: usize) -> Vec<(u16, u16)> {
+    let center = rect_center(area);
+    let radius_x = (area.width / 2).saturating_sub(11).max(4);
+    let radius_y = (area.height / 2).saturating_sub(2).max(2);
+    radial_item_centers_normalized(item_count)
+        .iter()
+        .map(|(x, y)| {
+            (
+                (f32::from(center.x) + x * f32::from(radius_x))
+                    .round()
+                    .clamp(f32::from(area.x), f32::from(area.x + area.width - 1))
+                    as u16,
+                (f32::from(center.y) + y * f32::from(radius_y))
+                    .round()
+                    .clamp(f32::from(area.y), f32::from(area.y + area.height - 1))
+                    as u16,
+            )
+        })
+        .collect()
+}
+
+pub fn radial_menu_option_at(
+    area: ratatui::layout::Rect,
+    delete_submenu: bool,
+    column: u16,
+    row: u16,
+) -> Option<usize> {
+    let area = radial_menu_area(area);
+    let center = rect_center(area);
+    let radius_x = (area.width / 2).saturating_sub(11).max(4);
+    let radius_y = (area.height / 2).saturating_sub(2).max(2);
+    let dx = (f32::from(column) - f32::from(center.x)) / f32::from(radius_x);
+    let dy = (f32::from(row) - f32::from(center.y)) / f32::from(radius_y);
+    let distance = (dx * dx + dy * dy).sqrt();
+    if distance < 0.2 || distance > 1.4 {
+        return None;
+    }
+    let count = if delete_submenu { 2 } else { 5 };
+    radial_item_centers_normalized(count)
         .iter()
         .enumerate()
-        .map(|(index, (action, shortcut))| {
-            let style = if index == menu.selected {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else if index == 4 {
-                Style::default().fg(Color::Red)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            };
-            Line::from(vec![
-                Span::styled(
-                    format!(" {} ", if index == menu.selected { ">" } else { " " }),
-                    style,
-                ),
-                Span::styled(
-                    format!("[{shortcut}]"),
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!(" {action}"), style),
-            ])
+        .min_by(|(_, (left_x, left_y)), (_, (right_x, right_y))| {
+            let left_distance = (dx - left_x).powi(2) + (dy - left_y).powi(2);
+            let right_distance = (dx - right_x).powi(2) + (dy - right_y).powi(2);
+            left_distance.total_cmp(&right_distance)
         })
-        .collect::<Vec<_>>();
-    let dialog = Paragraph::new(lines)
-        .block(
-            Block::bordered().title(" Ctrl menu ").title_bottom(
-                Line::from("C/L/D/E/F raccourci · ↑/↓ choisir · Entrée valider · Échap fermer")
-                    .centered(),
-            ),
-        )
-        .wrap(Wrap { trim: true });
-    frame.render_widget(dialog, area);
+        .map(|(index, _)| index)
+}
+
+fn radial_item_centers_normalized(item_count: usize) -> &'static [(f32, f32)] {
+    const MAIN: &[(f32, f32)] = &[
+        (0.0, -0.85),
+        (0.95, -0.05),
+        (0.55, 0.8),
+        (-0.55, 0.8),
+        (-0.95, -0.05),
+    ];
+    const DELETE: &[(f32, f32)] = &[(-0.65, 0.0), (0.65, 0.0)];
+    if item_count == 2 { DELETE } else { MAIN }
+}
+
+fn rect_center(area: ratatui::layout::Rect) -> ratatui::layout::Position {
+    ratatui::layout::Position::new(area.x + area.width / 2, area.y + area.height / 2)
 }
 
 fn render_search_dialog(frame: &mut Frame, app: &App) {
@@ -361,7 +432,7 @@ fn file_list<'a>(
 mod tests {
     use ratatui::layout::Rect;
 
-    use super::{entry_index_at, is_selected_entry_at};
+    use super::{entry_index_at, is_selected_entry_at, radial_menu_option_at};
 
     #[test]
     fn hit_tests_the_selected_item_in_the_current_column() {
@@ -375,5 +446,18 @@ mod tests {
         assert!(is_selected_entry_at(area, 40, 0, 26, 4));
         assert!(is_selected_entry_at(area, 40, 0, 27, 5));
         assert!(!is_selected_entry_at(area, 40, 0, 26, 5));
+    }
+
+    #[test]
+    fn radial_menu_maps_directions_to_wheel_options() {
+        let area = Rect::new(0, 0, 100, 30);
+        assert_eq!(radial_menu_option_at(area, false, 50, 7), Some(0));
+        assert_eq!(radial_menu_option_at(area, false, 80, 15), Some(1));
+        assert_eq!(radial_menu_option_at(area, false, 68, 22), Some(2));
+        assert_eq!(radial_menu_option_at(area, false, 32, 22), Some(3));
+        assert_eq!(radial_menu_option_at(area, false, 20, 15), Some(4));
+        assert_eq!(radial_menu_option_at(area, true, 29, 15), Some(0));
+        assert_eq!(radial_menu_option_at(area, true, 71, 15), Some(1));
+        assert_eq!(radial_menu_option_at(area, false, 50, 15), None);
     }
 }

@@ -62,6 +62,18 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
                 for input_event in input.read_events(Duration::from_millis(50))? {
                     match input_event {
                         InputEvent::Key(key) => {
+                            if is_terminal_control_modifier(key.code) {
+                                match key.kind {
+                                    termina::event::KeyEventKind::Press => {
+                                        app.open_ctrl_menu(true);
+                                    }
+                                    termina::event::KeyEventKind::Release => {
+                                        app.release_ctrl_menu()?;
+                                    }
+                                    termina::event::KeyEventKind::Repeat => {}
+                                }
+                                continue;
+                            }
                             if let Some(key) = kitty::crossterm_key(key)
                                 && process_key(&mut app, terminal, key)?
                             {
@@ -149,14 +161,16 @@ pub fn run(terminal: &mut DefaultTerminal) -> io::Result<()> {
 }
 
 fn process_key(app: &mut App, terminal: &mut DefaultTerminal, key: KeyEvent) -> io::Result<bool> {
-    let control_key = matches!(
-        key.code,
-        KeyCode::Modifier(
-            crossterm::event::ModifierKeyCode::LeftControl
-                | crossterm::event::ModifierKeyCode::RightControl
-        )
-    );
+    let control_key = is_control_modifier(key.code);
     if key.kind != KeyEventKind::Press && !control_key {
+        return Ok(false);
+    }
+    if control_key {
+        match key.kind {
+            KeyEventKind::Press => app.open_ctrl_menu(true),
+            KeyEventKind::Release => app.release_ctrl_menu()?,
+            KeyEventKind::Repeat => {}
+        }
         return Ok(false);
     }
     let action = keyboard::action_for(key);
@@ -174,6 +188,27 @@ fn process_key(app: &mut App, terminal: &mut DefaultTerminal, key: KeyEvent) -> 
     Ok(false)
 }
 
+fn is_control_modifier(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Modifier(
+            crossterm::event::ModifierKeyCode::LeftControl
+                | crossterm::event::ModifierKeyCode::RightControl
+        )
+    )
+}
+
+#[cfg(unix)]
+fn is_terminal_control_modifier(code: termina::event::KeyCode) -> bool {
+    matches!(
+        code,
+        termina::event::KeyCode::Modifier(
+            termina::event::ModifierKeyCode::LeftControl
+                | termina::event::ModifierKeyCode::RightControl
+        )
+    )
+}
+
 #[cfg(unix)]
 fn process_mouse(
     app: &mut App,
@@ -183,7 +218,32 @@ fn process_mouse(
 ) -> io::Result<()> {
     use termina::event::{MouseButton, MouseEventKind};
 
-    if app.ctrl_menu.is_some() || app.search_input.is_some() {
+    if app.ctrl_menu.is_some() {
+        if matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
+            let size = terminal.size()?;
+            let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+            let in_delete_submenu = app
+                .ctrl_menu
+                .as_ref()
+                .is_some_and(|menu| menu.delete_confirmation);
+            if in_delete_submenu {
+                match ui::radial_menu_option_at(area, true, mouse.column, mouse.row) {
+                    Some(0) => app.select_delete_choice(DeleteChoice::Trash),
+                    Some(_) => app.select_delete_choice(DeleteChoice::Permanent),
+                    None => app.select_delete_choice(DeleteChoice::No),
+                }
+            } else {
+                match ui::radial_menu_option_at(area, false, mouse.column, mouse.row) {
+                    Some(index) => app.select_ctrl_menu_option(index),
+                    None => app.clear_ctrl_menu_selection(),
+                }
+            }
+        }
+        *last_click = None;
+        return Ok(());
+    }
+
+    if app.search_input.is_some() {
         *last_click = None;
         return Ok(());
     }
@@ -248,7 +308,8 @@ pub struct App {
 }
 
 pub struct CtrlMenu {
-    pub selected: usize,
+    pub selected: Option<usize>,
+    pub held: bool,
     pub delete_confirmation: bool,
     pub delete_choice: DeleteChoice,
 }
@@ -258,24 +319,6 @@ pub enum DeleteChoice {
     Permanent,
     No,
     Trash,
-}
-
-impl DeleteChoice {
-    fn left(self) -> Self {
-        match self {
-            Self::Permanent => Self::Permanent,
-            Self::No => Self::Permanent,
-            Self::Trash => Self::No,
-        }
-    }
-
-    fn right(self) -> Self {
-        match self {
-            Self::Permanent => Self::No,
-            Self::No => Self::Trash,
-            Self::Trash => Self::Trash,
-        }
-    }
 }
 
 struct SearchOrigin {
@@ -362,15 +405,7 @@ impl App {
             }
             Action::Open => self.open_selected()?,
             Action::OpenCtrlMenu => {
-                if self.visible_entries.get(self.selected).is_some() {
-                    self.ctrl_menu = Some(CtrlMenu {
-                        selected: 0,
-                        delete_confirmation: false,
-                        delete_choice: DeleteChoice::No,
-                    });
-                } else {
-                    self.message = "Aucun élément sélectionné.".to_owned();
-                }
+                self.open_ctrl_menu(false);
             }
             Action::MoveLeft | Action::GoToParent => self.go_to_parent()?,
             Action::Escape => self.restore_search_origin()?,
@@ -391,27 +426,32 @@ impl App {
         let delete_confirmation = menu.delete_confirmation;
         let selected = menu.selected;
         let delete_choice = menu.delete_choice;
+        let held = menu.held;
 
         if delete_confirmation {
             match key.code {
-                KeyCode::Esc => self.ctrl_menu = None,
-                KeyCode::Left => {
+                KeyCode::Esc => {
                     if let Some(menu) = &mut self.ctrl_menu {
-                        menu.delete_choice = menu.delete_choice.left();
+                        menu.delete_confirmation = false;
+                        menu.delete_choice = DeleteChoice::No;
+                        menu.selected = None;
                     }
+                }
+                KeyCode::Left => {
+                    self.select_delete_choice(DeleteChoice::Trash);
                 }
                 KeyCode::Right => {
-                    if let Some(menu) = &mut self.ctrl_menu {
-                        menu.delete_choice = menu.delete_choice.right();
-                    }
+                    self.select_delete_choice(DeleteChoice::Permanent);
                 }
-                KeyCode::Enter => match delete_choice {
-                    DeleteChoice::No => {
-                        self.message = "Effacement annulé.".to_owned();
-                        self.ctrl_menu = None;
-                    }
-                    choice => self.delete_selected(choice)?,
-                },
+                KeyCode::Char('t' | 'T') => self.select_delete_choice(DeleteChoice::Trash),
+                KeyCode::Char('p' | 'P') => self.select_delete_choice(DeleteChoice::Permanent),
+                KeyCode::Enter if !held && delete_choice != DeleteChoice::No => {
+                    self.delete_selected(delete_choice)?
+                }
+                KeyCode::Enter if !held => {
+                    self.message = "Effacement annulé.".to_owned();
+                    self.ctrl_menu = None;
+                }
                 KeyCode::Char('q' | 'Q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.ctrl_menu = None;
                 }
@@ -423,22 +463,27 @@ impl App {
         if let KeyCode::Char(character) = key.code
             && let Some(index) = ctrl_menu_item_for_shortcut(character)
         {
-            return self.activate_ctrl_menu_item(index);
+            self.select_ctrl_menu_option(index);
+            return Ok(());
         }
 
         match key.code {
             KeyCode::Esc => self.ctrl_menu = None,
             KeyCode::Up => {
-                if let Some(menu) = &mut self.ctrl_menu {
-                    menu.selected = menu.selected.saturating_sub(1);
-                }
+                self.select_ctrl_menu_option(0);
             }
             KeyCode::Down => {
-                if let Some(menu) = &mut self.ctrl_menu {
-                    menu.selected = (menu.selected + 1).min(4);
-                }
+                self.select_ctrl_menu_option(2);
             }
-            KeyCode::Enter => self.activate_ctrl_menu_item(selected)?,
+            KeyCode::Right => {
+                self.select_ctrl_menu_option(1);
+            }
+            KeyCode::Left => {
+                self.select_ctrl_menu_option(4);
+            }
+            KeyCode::Enter if !held => {
+                self.activate_ctrl_menu_item(selected.unwrap_or(usize::MAX))?
+            }
             KeyCode::Char('q' | 'Q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.ctrl_menu = None;
             }
@@ -457,6 +502,71 @@ impl App {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn open_ctrl_menu(&mut self, held: bool) {
+        if self.visible_entries.get(self.selected).is_some() {
+            self.ctrl_menu = Some(CtrlMenu {
+                selected: None,
+                held,
+                delete_confirmation: false,
+                delete_choice: DeleteChoice::No,
+            });
+        } else {
+            self.message = "Aucun élément sélectionné.".to_owned();
+        }
+    }
+
+    fn select_ctrl_menu_option(&mut self, selected: usize) {
+        if let Some(menu) = &mut self.ctrl_menu {
+            if menu.selected == Some(selected) {
+                return;
+            }
+            menu.selected = Some(selected);
+            menu.delete_confirmation = selected == 4;
+            menu.delete_choice = DeleteChoice::No;
+        }
+    }
+
+    fn clear_ctrl_menu_selection(&mut self) {
+        if let Some(menu) = &mut self.ctrl_menu {
+            menu.selected = None;
+            menu.delete_confirmation = false;
+            menu.delete_choice = DeleteChoice::No;
+        }
+    }
+
+    fn select_delete_choice(&mut self, choice: DeleteChoice) {
+        if let Some(menu) = &mut self.ctrl_menu
+            && menu.delete_confirmation
+        {
+            menu.delete_choice = choice;
+        }
+    }
+
+    fn release_ctrl_menu(&mut self) -> io::Result<()> {
+        let Some(menu) = self.ctrl_menu.as_ref().filter(|menu| menu.held) else {
+            return Ok(());
+        };
+        let selected = menu.selected;
+        let delete_confirmation = menu.delete_confirmation;
+        let delete_choice = menu.delete_choice;
+        self.ctrl_menu = None;
+
+        if delete_confirmation {
+            if delete_choice == DeleteChoice::No {
+                self.message = "Effacement annulé.".to_owned();
+            } else {
+                self.delete_selected(delete_choice)?;
+            }
+        } else if let Some(selected) = selected {
+            if selected == 4 {
+                self.message = "Effacement annulé.".to_owned();
+            } else {
+                self.message = "Cette action sera activée ultérieurement.".to_owned();
+            }
         }
         Ok(())
     }
@@ -993,7 +1103,8 @@ mod tests {
             search_input: None,
             recursive_results: false,
             ctrl_menu: Some(CtrlMenu {
-                selected: 0,
+                selected: Some(0),
+                held: false,
                 delete_confirmation: false,
                 delete_choice: DeleteChoice::No,
             }),
@@ -1007,6 +1118,110 @@ mod tests {
             app.ctrl_menu.as_ref().unwrap().delete_choice,
             DeleteChoice::No
         );
+    }
+
+    #[test]
+    fn holding_ctrl_and_releasing_on_a_disabled_action_closes_the_wheel() {
+        let entries = vec![test_entry("selected.txt")];
+        let mut app = App {
+            current_dir: PathBuf::from("."),
+            parent_entries: Vec::new(),
+            visible_entries: entries.clone(),
+            entries,
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            ctrl_menu: None,
+            search_origin: None,
+            recursive_search: None,
+            state_file: PathBuf::from("test-config/last-directory"),
+        };
+        app.open_ctrl_menu(true);
+        app.select_ctrl_menu_option(0);
+        app.release_ctrl_menu().unwrap();
+
+        assert!(app.ctrl_menu.is_none());
+        assert_eq!(app.message, "Cette action sera activée ultérieurement.");
+    }
+
+    #[test]
+    fn holding_ctrl_through_delete_submenu_and_releasing_on_permanent_deletes_the_file() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("delete.txt");
+        fs::write(&file, "delete").unwrap();
+        let entry = Entry {
+            name: "delete.txt".to_owned(),
+            display_name: "delete.txt".to_owned(),
+            path: file.clone(),
+            is_dir: false,
+        };
+        let mut app = App {
+            current_dir: root.clone(),
+            parent_entries: Vec::new(),
+            entries: vec![entry.clone()],
+            visible_entries: vec![entry],
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            ctrl_menu: None,
+            search_origin: None,
+            recursive_search: None,
+            state_file: root.join("config").join("last-directory"),
+        };
+
+        app.open_ctrl_menu(true);
+        app.select_ctrl_menu_option(4);
+        assert!(app.ctrl_menu.as_ref().unwrap().delete_confirmation);
+        app.select_delete_choice(DeleteChoice::Permanent);
+        app.release_ctrl_menu().unwrap();
+
+        assert!(app.ctrl_menu.is_none());
+        assert!(!file.exists());
+        assert!(app.message.contains("effacé définitivement"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn releasing_ctrl_without_a_delete_choice_never_deletes_the_file() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("keep.txt");
+        fs::write(&file, "keep").unwrap();
+        let entry = Entry {
+            name: "keep.txt".to_owned(),
+            display_name: "keep.txt".to_owned(),
+            path: file.clone(),
+            is_dir: false,
+        };
+        let mut app = App {
+            current_dir: root.clone(),
+            parent_entries: Vec::new(),
+            entries: vec![entry.clone()],
+            visible_entries: vec![entry],
+            selected: 0,
+            right_pane: RightPane::Preview(String::new()),
+            message: String::new(),
+            search_input: None,
+            recursive_results: false,
+            ctrl_menu: None,
+            search_origin: None,
+            recursive_search: None,
+            state_file: root.join("config").join("last-directory"),
+        };
+
+        app.open_ctrl_menu(true);
+        app.select_ctrl_menu_option(4);
+        app.release_ctrl_menu().unwrap();
+
+        assert!(file.exists());
+        assert!(app.ctrl_menu.is_none());
+        assert_eq!(app.message, "Effacement annulé.");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1188,7 +1403,8 @@ mod tests {
             search_input: None,
             recursive_results: false,
             ctrl_menu: Some(CtrlMenu {
-                selected: 4,
+                selected: Some(4),
+                held: false,
                 delete_confirmation: true,
                 delete_choice: DeleteChoice::No,
             }),
@@ -1227,7 +1443,8 @@ mod tests {
             search_input: None,
             recursive_results: false,
             ctrl_menu: Some(CtrlMenu {
-                selected: 4,
+                selected: Some(4),
+                held: false,
                 delete_confirmation: true,
                 delete_choice: DeleteChoice::No,
             }),
@@ -1236,7 +1453,7 @@ mod tests {
             state_file: root.join("config").join("last-directory"),
         };
 
-        app.handle_ctrl_menu_key(key(KeyCode::Left)).unwrap();
+        app.handle_ctrl_menu_key(key(KeyCode::Right)).unwrap();
         assert_eq!(
             app.ctrl_menu.as_ref().unwrap().delete_choice,
             DeleteChoice::Permanent

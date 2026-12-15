@@ -353,6 +353,7 @@ pub fn crossterm_key(key: TerminalKeyEvent) -> Option<crossterm::event::KeyEvent
 mod tests {
     use std::fs;
 
+    use super::TerminalKeyCode;
     use super::{DndEvent, DndScanner, drag_sequences, file_uri, parse_dnd_sequence};
 
     #[test]
@@ -448,5 +449,23 @@ mod tests {
             mouse.kind,
             termina::event::MouseEventKind::Down(termina::event::MouseButton::Left)
         );
+    }
+
+    #[test]
+    fn reports_control_key_press_and_release_events() {
+        let mut parser = termina::Parser::default();
+        parser.parse(b"\x1b[57442;1:1u\x1b[57442;1:3u", false);
+        let Some(termina::Event::Key(press)) = parser.pop() else {
+            panic!("expected a Control key press");
+        };
+        let Some(termina::Event::Key(release)) = parser.pop() else {
+            panic!("expected a Control key release");
+        };
+        assert_eq!(
+            press.code,
+            TerminalKeyCode::Modifier(termina::event::ModifierKeyCode::LeftControl)
+        );
+        assert_eq!(press.kind, termina::event::KeyEventKind::Press);
+        assert_eq!(release.kind, termina::event::KeyEventKind::Release);
     }
 }
